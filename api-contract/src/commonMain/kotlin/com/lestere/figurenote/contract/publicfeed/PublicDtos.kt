@@ -22,12 +22,6 @@ data class PublicNoteDto(
 )
 
 @Serializable
-data class ActivityDayDto(
-    val date: String,
-    val count: Int,
-)
-
-@Serializable
 data class PublicFeedItemDto(
     val noteId: String,
     val authorHandle: String,

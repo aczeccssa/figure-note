@@ -26,7 +26,6 @@ data class RefreshRequest(
 data class GoogleAuthorizeRequest(
     val returnUri: String,
     val completionChallenge: String,
-    val linkAccount: Boolean = false,
 )
 
 @Serializable
@@ -36,10 +35,23 @@ data class GoogleAuthorizeResponse(
 )
 
 @Serializable
-data class GoogleCompleteRequest(
-    val transactionId: String,
-    val completionCode: String,
-)
+sealed interface GoogleCompleteRequest {
+    @Serializable
+    @SerialName("callback")
+    data class Callback(
+        val transactionId: String,
+        val completionCode: String,
+        val completionVerifier: String,
+    ) : GoogleCompleteRequest
+
+    @Serializable
+    @SerialName("onboarding")
+    data class Onboarding(
+        val onboardingToken: String,
+        val handle: String,
+        val displayName: String,
+    ) : GoogleCompleteRequest
+}
 
 @Serializable
 sealed interface GoogleCompleteResponse {
@@ -60,27 +72,38 @@ sealed interface GoogleCompleteResponse {
 }
 
 @Serializable
-data class GoogleOnboardingRequest(
-    val onboardingToken: String,
-    val handle: String,
-    val displayName: String,
-)
+sealed interface GoogleLinkRequest {
+    @Serializable
+    @SerialName("authorize")
+    data class Authorize(
+        val returnUri: String,
+        val completionChallenge: String,
+    ) : GoogleLinkRequest
+
+    @Serializable
+    @SerialName("complete")
+    data class Complete(
+        val transactionId: String,
+        val completionCode: String,
+        val completionVerifier: String,
+    ) : GoogleLinkRequest
+}
 
 @Serializable
-data class GoogleOnboardingResponse(
-    val session: AuthSessionDto,
-)
+sealed interface GoogleLinkResponse {
+    @Serializable
+    @SerialName("authorization_required")
+    data class AuthorizationRequired(
+        val authorizationUrl: String,
+        val transactionId: String,
+    ) : GoogleLinkResponse
 
-@Serializable
-data class GoogleLinkRequest(
-    val transactionId: String,
-    val completionCode: String,
-)
-
-@Serializable
-data class GoogleLinkResponse(
-    val user: UserDto,
-)
+    @Serializable
+    @SerialName("linked")
+    data class Linked(
+        val user: UserDto,
+    ) : GoogleLinkResponse
+}
 
 @Serializable
 data class UserDto(

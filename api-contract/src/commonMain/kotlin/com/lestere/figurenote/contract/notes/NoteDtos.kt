@@ -1,16 +1,56 @@
 package com.lestere.figurenote.contract.notes
 
-import kotlinx.serialization.SerialName
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+
+@Serializable(with = NoteVisibilitySerializer::class)
+enum class NoteVisibility {
+    PRIVATE,
+    PUBLIC,
+    UNKNOWN,
+}
+
+object NoteVisibilitySerializer : KSerializer<NoteVisibility> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor(
+        "com.lestere.figurenote.contract.notes.NoteVisibility",
+        PrimitiveKind.STRING,
+    )
+
+    override fun serialize(encoder: Encoder, value: NoteVisibility) {
+        encoder.encodeString(
+            when (value) {
+                NoteVisibility.PRIVATE -> "private"
+                NoteVisibility.PUBLIC -> "public"
+                NoteVisibility.UNKNOWN -> "unknown"
+            },
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): NoteVisibility = when (decoder.decodeString()) {
+        "private" -> NoteVisibility.PRIVATE
+        "public" -> NoteVisibility.PUBLIC
+        else -> NoteVisibility.UNKNOWN
+    }
+}
 
 @Serializable
-enum class NoteVisibility {
-    @SerialName("private")
-    PRIVATE,
+data class NoteMutationDto(
+    val id: String,
+    val title: String,
+    val markdown: String,
+    val tagIds: List<String> = emptyList(),
+)
 
-    @SerialName("public")
-    PUBLIC,
-}
+@Serializable
+data class TagMutationDto(
+    val id: String,
+    val name: String,
+)
 
 @Serializable
 data class TagDto(

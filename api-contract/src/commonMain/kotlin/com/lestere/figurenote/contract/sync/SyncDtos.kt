@@ -1,7 +1,9 @@
 package com.lestere.figurenote.contract.sync
 
 import com.lestere.figurenote.contract.notes.NoteDto
+import com.lestere.figurenote.contract.notes.NoteMutationDto
 import com.lestere.figurenote.contract.notes.TagDto
+import com.lestere.figurenote.contract.notes.TagMutationDto
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -15,7 +17,7 @@ sealed interface SyncOperationDto {
     data class UpsertNote(
         override val operationId: String,
         override val baseRevision: Long,
-        val note: NoteDto,
+        val mutation: NoteMutationDto,
     ) : SyncOperationDto
 
     @Serializable
@@ -31,7 +33,7 @@ sealed interface SyncOperationDto {
     data class UpsertTag(
         override val operationId: String,
         override val baseRevision: Long,
-        val tag: TagDto,
+        val mutation: TagMutationDto,
     ) : SyncOperationDto
 
     @Serializable
@@ -40,6 +42,22 @@ sealed interface SyncOperationDto {
         override val operationId: String,
         override val baseRevision: Long,
         val tagId: String,
+    ) : SyncOperationDto
+
+    @Serializable
+    @SerialName("publish_note")
+    data class PublishNote(
+        override val operationId: String,
+        override val baseRevision: Long,
+        val noteId: String,
+    ) : SyncOperationDto
+
+    @Serializable
+    @SerialName("unpublish_note")
+    data class UnpublishNote(
+        override val operationId: String,
+        override val baseRevision: Long,
+        val noteId: String,
     ) : SyncOperationDto
 }
 
@@ -61,19 +79,20 @@ sealed interface SyncOperationResultDto {
     ) : SyncOperationResultDto
 
     @Serializable
-    @SerialName("conflict")
-    data class Conflict(
+    @SerialName("note_conflict")
+    data class NoteConflict(
         override val operationId: String,
-        val remoteNote: NoteDto? = null,
+        val remoteNote: NoteDto,
         val message: String,
-        val remoteTag: TagDto? = null,
-    ) : SyncOperationResultDto {
-        init {
-            require((remoteNote == null) xor (remoteTag == null)) {
-                "A conflict must contain exactly one remote entity"
-            }
-        }
-    }
+    ) : SyncOperationResultDto
+
+    @Serializable
+    @SerialName("tag_conflict")
+    data class TagConflict(
+        override val operationId: String,
+        val remoteTag: TagDto,
+        val message: String,
+    ) : SyncOperationResultDto
 
     @Serializable
     @SerialName("rejected")
@@ -100,10 +119,7 @@ data class SyncTombstoneDto(
 data class SyncPullResponse(
     val notes: List<NoteDto>,
     val tags: List<TagDto>,
-    val deletedNoteIds: List<String>,
-    val deletedTagIds: List<String>,
-    val nextCursor: String?,
-    val hasMore: Boolean,
-    val noteTombstones: List<SyncTombstoneDto> = emptyList(),
-    val tagTombstones: List<SyncTombstoneDto> = emptyList(),
+    val noteTombstones: List<SyncTombstoneDto>,
+    val tagTombstones: List<SyncTombstoneDto>,
+    val nextCursor: String? = null,
 )
