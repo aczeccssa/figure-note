@@ -113,6 +113,44 @@ class RouterFactoryTest {
     }
 
     @Test
+    fun unauthorizedAndForbiddenFailuresUseCanonicalSafeApiErrors() {
+        restartRouter(
+            installers = listOf { router ->
+                router.get("/v1/unauthorized").handler { context ->
+                    context.fail(401, IllegalStateException("private bearer token"))
+                }
+                router.get("/v1/forbidden").handler { context ->
+                    context.fail(403, IllegalStateException("private note title"))
+                }
+            },
+        )
+
+        val unauthorized = send(
+            path = "/v1/unauthorized",
+            requestId = "auth-request-401",
+        )
+        val unauthorizedError = unauthorized.apiError()
+        assertEquals(401, unauthorized.statusCode())
+        assertEquals("UNAUTHORIZED", unauthorizedError.code)
+        assertEquals("Authentication required", unauthorizedError.message)
+        assertEquals("auth-request-401", unauthorized.requestId())
+        assertEquals(unauthorized.requestId(), unauthorizedError.requestId)
+        assertFalse(unauthorized.body().contains("private bearer token"))
+
+        val forbidden = send(
+            path = "/v1/forbidden",
+            requestId = "auth-request-403",
+        )
+        val forbiddenError = forbidden.apiError()
+        assertEquals(403, forbidden.statusCode())
+        assertEquals("FORBIDDEN", forbiddenError.code)
+        assertEquals("Access denied", forbiddenError.message)
+        assertEquals("auth-request-403", forbidden.requestId())
+        assertEquals(forbidden.requestId(), forbiddenError.requestId)
+        assertFalse(forbidden.body().contains("private note title"))
+    }
+
+    @Test
     fun corsAllowsConfiguredOriginsOnly() {
         val allowed = send(
             path = "/health/live",

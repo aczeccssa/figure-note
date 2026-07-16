@@ -51,11 +51,14 @@ data class AppConfig(
                 "Missing required environment variables: ${missingKeys.joinToString()}"
             }
 
-            val origins = environment.getValue("FIGURE_NOTE_ALLOWED_ORIGINS")
+            val originValues = environment.getValue("FIGURE_NOTE_ALLOWED_ORIGINS")
                 .split(',')
                 .map(String::trim)
-                .filter(String::isNotEmpty)
-                .onEach { requireHttpUrl(it, "FIGURE_NOTE_ALLOWED_ORIGINS") }
+            require(originValues.all(String::isNotEmpty)) {
+                "FIGURE_NOTE_ALLOWED_ORIGINS must not contain blank origins"
+            }
+            val origins = originValues
+                .map(::canonicalOrigin)
                 .toSet()
             require(origins.isNotEmpty()) { "FIGURE_NOTE_ALLOWED_ORIGINS must not be empty" }
 
@@ -111,25 +114,77 @@ data class AppConfig(
         }
 
         private fun normalizeDatabaseUrl(value: String): String {
-            val normalized = value.trim().removePrefix("jdbc:")
-            val uri = runCatching { URI(normalized) }.getOrNull()
-            require(
-                uri?.scheme?.lowercase() in setOf("postgres", "postgresql") &&
-                    !uri?.host.isNullOrBlank(),
-            ) {
+            val trimmed = value.trim()
+            val withoutJdbc = if (trimmed.startsWith("jdbc:", ignoreCase = true)) {
+                trimmed.substring("jdbc:".length)
+            } else {
+                trimmed
+            }
+            val uri = runCatching { URI(withoutJdbc) }.getOrNull()
+            val scheme = uri?.scheme?.lowercase()
+            require(scheme in setOf("postgres", "postgresql") && !uri?.host.isNullOrBlank()) {
                 "FIGURE_NOTE_DATABASE_URL must contain an absolute PostgreSQL URL"
             }
             require(uri.userInfo == null) {
                 "FIGURE_NOTE_DATABASE_URL must not contain credentials"
             }
-            return normalized
+            require(validPort(uri.port)) {
+                "FIGURE_NOTE_DATABASE_URL must contain a valid port"
+            }
+            require(!uri.rawPath.isNullOrBlank() && uri.rawPath != "/") {
+                "FIGURE_NOTE_DATABASE_URL must contain a database name"
+            }
+            return "$scheme:${withoutJdbc.substringAfter(':')}"
+        }
+
+        private fun canonicalOrigin(value: String): String {
+            val uri = runCatching { URI(value) }.getOrNull()
+            val scheme = uri?.scheme?.lowercase()
+            require(scheme in setOf("http", "https") && !uri?.host.isNullOrBlank()) {
+                "FIGURE_NOTE_ALLOWED_ORIGINS must contain absolute HTTP origins"
+            }
+            require(uri.userInfo == null) {
+                "FIGURE_NOTE_ALLOWED_ORIGINS must not contain credentials"
+            }
+            require(validPort(uri.port)) {
+                "FIGURE_NOTE_ALLOWED_ORIGINS must contain valid ports"
+            }
+            require(uri.rawPath.isNullOrEmpty() || uri.rawPath == "/") {
+                "FIGURE_NOTE_ALLOWED_ORIGINS must not contain paths"
+            }
+            require(uri.rawQuery == null) {
+                "FIGURE_NOTE_ALLOWED_ORIGINS must not contain queries"
+            }
+            require(uri.rawFragment == null) {
+                "FIGURE_NOTE_ALLOWED_ORIGINS must not contain fragments"
+            }
+
+            val host = uri.host.lowercase().let { canonicalHost ->
+                if (':' in canonicalHost && !canonicalHost.startsWith('[')) {
+                    "[$canonicalHost]"
+                } else {
+                    canonicalHost
+                }
+            }
+            return buildString {
+                append(scheme)
+                append("://")
+                append(host)
+                if (uri.port != -1) append(":${uri.port}")
+            }
         }
 
         private fun requireHttpUrl(value: String, key: String) {
             val uri = runCatching { URI(value) }.getOrNull()
-            require(uri?.scheme in setOf("http", "https") && !uri?.host.isNullOrBlank()) {
+            require(
+                uri?.scheme?.lowercase() in setOf("http", "https") &&
+                    !uri?.host.isNullOrBlank() &&
+                    validPort(uri.port),
+            ) {
                 "$key must contain absolute HTTP URLs"
             }
         }
+
+        private fun validPort(port: Int): Boolean = port == -1 || port in 1..65535
     }
 }

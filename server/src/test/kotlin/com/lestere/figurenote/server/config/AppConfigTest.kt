@@ -89,6 +89,61 @@ class AppConfigTest {
         assertFalse(config.toString().contains("google-client-secret"))
     }
 
+    @Test
+    fun configCanonicalizesDatabaseSchemesAndRejectsInvalidDatabaseUrls() {
+        val config = AppConfig.fromEnvironment(
+            validEnvironment() +
+                ("FIGURE_NOTE_DATABASE_URL" to "JDBC:POSTGRESQL://localhost:5432/figure_note"),
+        )
+
+        assertEquals("postgresql://localhost:5432/figure_note", config.hibernateDatabaseUrl)
+
+        listOf(
+            "POSTGRESQL://localhost:70000/figure_note",
+            "postgresql://localhost",
+            "postgresql://localhost/",
+        ).forEach { invalidUrl ->
+            assertFailsWith<IllegalArgumentException> {
+                AppConfig.fromEnvironment(
+                    validEnvironment() + ("FIGURE_NOTE_DATABASE_URL" to invalidUrl),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun configCanonicalizesStrictCorsOrigins() {
+        val config = AppConfig.fromEnvironment(
+            validEnvironment() +
+                ("FIGURE_NOTE_ALLOWED_ORIGINS" to
+                    "HTTPS://NOTES.EXAMPLE.COM:8443/, http://localhost:8081/") +
+                ("FIGURE_NOTE_PUBLIC_WEB_URL" to "https://notes.example.com/app/index.html"),
+        )
+
+        assertEquals(
+            setOf("https://notes.example.com:8443", "http://localhost:8081"),
+            config.allowedOrigins,
+        )
+        assertEquals("https://notes.example.com/app/index.html", config.publicWebUrl)
+    }
+
+    @Test
+    fun configRejectsCorsOriginsWithNonOriginComponents() {
+        listOf(
+            "https://user@notes.example.com",
+            "https://notes.example.com/path",
+            "https://notes.example.com?source=test",
+            "https://notes.example.com#fragment",
+            "https://notes.example.com:70000",
+        ).forEach { invalidOrigin ->
+            assertFailsWith<IllegalArgumentException> {
+                AppConfig.fromEnvironment(
+                    validEnvironment() + ("FIGURE_NOTE_ALLOWED_ORIGINS" to invalidOrigin),
+                )
+            }
+        }
+    }
+
     private fun validEnvironment() = mapOf(
         "FIGURE_NOTE_DATABASE_URL" to "postgresql://localhost:5432/figure_note",
         "FIGURE_NOTE_DATABASE_USER" to "figure_note",
