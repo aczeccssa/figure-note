@@ -33,6 +33,8 @@ import com.lestere.figurenote.contract.sync.SyncPushResponse
 import com.lestere.figurenote.contract.sync.SyncTombstoneDto
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -156,7 +158,7 @@ class CompleteContractTest {
     }
 
     @Test
-    fun pushResultsUseStableNamesAndConflictsContainOnlyRemoteContent() {
+    fun pushResultsUseStableNamesAndConflictsExposeOnlyTheRemoteEntity() {
         val remoteTag = TagDto(
             id = "tag-1",
             ownerId = "user-1",
@@ -190,7 +192,23 @@ class CompleteContractTest {
         assertTrue(encoded.contains("\"type\":\"acknowledged\""))
         assertTrue(encoded.contains("\"type\":\"conflict\""))
         assertTrue(encoded.contains("\"type\":\"rejected\""))
-        assertFalse(encoded.contains("Unpublished client draft"))
+
+        val conflict = json.parseToJsonElement(
+            json.encodeToString(SyncOperationResultDto.serializer(), response.results[1]),
+        ).jsonObject
+        assertEquals(
+            setOf("type", "operationId", "remoteNote", "message", "remoteTag"),
+            conflict.keys,
+        )
+        assertTrue(conflict.keys.none { it.contains("client", ignoreCase = true) })
+        assertTrue(conflict.keys.none { it.contains("markdown", ignoreCase = true) })
+        assertTrue(conflict.keys.none { it.contains("content", ignoreCase = true) })
+        assertEquals("Remote text", conflict.getValue("remoteNote").jsonObject.getValue("markdown").jsonPrimitive.content)
+        assertTrue(
+            conflict.filterKeys { it != "remoteNote" }
+                .values
+                .none { it.toString().contains("Remote text") },
+        )
     }
 
     @Test
@@ -214,6 +232,23 @@ class CompleteContractTest {
 
         assertEquals(response, decoded)
         assertNull(decoded.nextCursor)
+    }
+
+    @Test
+    fun syncPullPreservesAnOpaqueNonNullCursorExactly() {
+        val opaqueCursor = "sync:v3/eyJ2ZXJzaW9uIjo5MjIzMzcyMDM2ODU0Nzc1ODA3fQ==?+/%"
+        val response = SyncPullResponse(
+            notes = emptyList(),
+            tags = emptyList(),
+            deletedNoteIds = emptyList(),
+            deletedTagIds = emptyList(),
+            nextCursor = opaqueCursor,
+            hasMore = true,
+        )
+
+        val decoded = json.decodeFromString<SyncPullResponse>(json.encodeToString(response))
+
+        assertEquals(opaqueCursor, decoded.nextCursor)
     }
 
     @Test

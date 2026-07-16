@@ -116,6 +116,16 @@ class ContractSerializationTest {
         assertEquals(page, json.decodeFromString(encoded))
     }
 
+    @Test
+    fun publicFeedPreservesAnOpaqueNonNullCursorExactly() {
+        val opaqueCursor = "feed:v2/eyJwdWJsaXNoZWRBdCI6IjIwMjYtMDctMTZUMTA6MDA6MDBaIn0=?+/%"
+        val page = PublicFeedPageDto(items = emptyList(), nextCursor = opaqueCursor)
+
+        val decoded = json.decodeFromString<PublicFeedPageDto>(json.encodeToString(page))
+
+        assertEquals(opaqueCursor, decoded.nextCursor)
+    }
+
     private fun session(refreshToken: String?) = AuthSessionDto(
         user = UserDto(
             id = "user-1",

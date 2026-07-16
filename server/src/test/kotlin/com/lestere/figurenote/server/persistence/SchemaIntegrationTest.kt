@@ -7,6 +7,9 @@ import org.testcontainers.containers.PostgreSQLContainer
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -67,6 +70,47 @@ class SchemaIntegrationTest {
     }
 
     @Test
+    fun userHandleAndDisplayNameBoundariesAreEnforced() {
+        connection().use { connection ->
+            insertUser(connection, "three-handle@example.com", "abc", displayName = "x")
+            insertUser(
+                connection,
+                "thirty-handle@example.com",
+                "a" + "b".repeat(28) + "z",
+                displayName = "x".repeat(80),
+            )
+
+            listOf(
+                Triple("short-handle@example.com", "ab", "Valid Name"),
+                Triple("leading-hyphen@example.com", "-invalid", "Valid Name"),
+                Triple("trailing-hyphen@example.com", "invalid-", "Valid Name"),
+                Triple("underscore-handle@example.com", "invalid_name", "Valid Name"),
+                Triple("uppercase-handle@example.com", "Invalid", "Valid Name"),
+                Triple("empty-display@example.com", "empty-display", ""),
+            ).forEach { (email, handle, displayName) ->
+                assertSqlState("23514") {
+                    insertUser(connection, email, handle, displayName)
+                }
+                connection.rollback()
+            }
+
+            assertSqlState("22001") {
+                insertUser(connection, "long-handle@example.com", "a".repeat(31))
+            }
+            connection.rollback()
+            assertSqlState("22001") {
+                insertUser(
+                    connection,
+                    "long-display@example.com",
+                    "long-display",
+                    displayName = "x".repeat(81),
+                )
+            }
+            connection.rollback()
+        }
+    }
+
+    @Test
     fun notesArePrivateByDefaultAndEntitySyncVersionsAreMonotonic() {
         connection().use { connection ->
             val ownerId = insertUser(connection, "versions@example.com", "version-writer")
@@ -76,7 +120,7 @@ class SchemaIntegrationTest {
 
             connection.prepareStatement(
                 """
-                SELECT id, visibility, content_fingerprint, sync_version
+                SELECT id, visibility, content_fingerprint, revision, sync_version
                 FROM notes
                 WHERE id IN (?, ?)
                 ORDER BY sync_version
@@ -88,6 +132,7 @@ class SchemaIntegrationTest {
                     assertTrue(result.next())
                     assertEquals("PRIVATE", result.getString("visibility"))
                     assertEquals("a".repeat(64), result.getString("content_fingerprint"))
+                    assertEquals(0, result.getLong("revision"))
                     val firstVersion = result.getLong("sync_version")
                     assertTrue(firstVersion > 0)
                     assertTrue(result.next())
@@ -106,6 +151,39 @@ class SchemaIntegrationTest {
                     assertTrue(tagVersion > secondVersion)
                 }
             }
+        }
+    }
+
+    @Test
+    fun noteRevisionSyncVersionAndFingerprintConstraintsAreEnforced() {
+        connection().use { connection ->
+            val ownerId = insertUser(connection, "note-versions@example.com", "note-versions")
+            insertVersionedNote(
+                connection,
+                ownerId,
+                revision = 0,
+                syncVersion = 1,
+                contentFingerprint = "0".repeat(64),
+            )
+            connection.commit()
+
+            listOf(
+                Triple(-1L, 1L, "a".repeat(64)),
+                Triple(0L, 0L, "a".repeat(64)),
+                Triple(0L, 1L, "a".repeat(63)),
+                Triple(0L, 1L, "A".repeat(64)),
+                Triple(0L, 1L, "g".repeat(64)),
+            ).forEach { (revision, syncVersion, fingerprint) ->
+                assertSqlState("23514") {
+                    insertVersionedNote(connection, ownerId, revision, syncVersion, fingerprint)
+                }
+                connection.rollback()
+            }
+
+            assertSqlState("22001") {
+                insertVersionedNote(connection, ownerId, 0, 1, "a".repeat(65))
+            }
+            connection.rollback()
         }
     }
 
@@ -202,6 +280,39 @@ class SchemaIntegrationTest {
     }
 
     @Test
+    fun tagNameNormalizationRevisionAndSyncBoundariesAreEnforced() {
+        connection().use { connection ->
+            val ownerId = insertUser(connection, "tag-limits@example.com", "tag-limits")
+            insertTag(connection, ownerId, "x", "x")
+            insertTag(connection, ownerId, "n".repeat(32), "n".repeat(32))
+
+            listOf(
+                TagValues(name = "", normalizedName = "empty", revision = 0, syncVersion = 1),
+                TagValues(name = "Valid", normalizedName = "", revision = 0, syncVersion = 1),
+                TagValues(name = "Valid", normalizedName = "Not-Normalized", revision = 0, syncVersion = 1),
+                TagValues(name = "Valid", normalizedName = " padded ", revision = 0, syncVersion = 1),
+                TagValues(name = "Valid", normalizedName = "valid", revision = -1, syncVersion = 1),
+                TagValues(name = "Valid", normalizedName = "valid", revision = 0, syncVersion = 0),
+            ).forEach { values ->
+                assertSqlState("23514") {
+                    insertVersionedTag(connection, ownerId, values)
+                }
+                connection.rollback()
+            }
+
+            listOf(
+                TagValues(name = "n".repeat(33), normalizedName = "name-too-long", revision = 0, syncVersion = 1),
+                TagValues(name = "Valid", normalizedName = "n".repeat(33), revision = 0, syncVersion = 1),
+            ).forEach { values ->
+                assertSqlState("22001") {
+                    insertVersionedTag(connection, ownerId, values)
+                }
+                connection.rollback()
+            }
+        }
+    }
+
+    @Test
     fun noteTagsRejectTheTwentyFirstTag() {
         connection().use { connection ->
             val ownerId = insertUser(connection, "twenty-tags@example.com", "twenty-tags")
@@ -226,6 +337,62 @@ class SchemaIntegrationTest {
     }
 
     @Test
+    fun concurrentTwentiethTagInsertAllowsExactlyOneWinner() {
+        val (ownerId, noteId, racingTagIds) = connection().use { setup ->
+            val seededOwnerId = insertUser(setup, "tag-race@example.com", "tag-race")
+            val seededNoteId = insertNote(setup, seededOwnerId)
+            val tagIds = (1..21).map { index ->
+                insertTag(setup, seededOwnerId, "Race Tag $index", "race tag $index")
+            }
+            tagIds.take(19).forEach { tagId ->
+                insertNoteTag(setup, seededOwnerId, seededNoteId, tagId)
+            }
+            setup.commit()
+            Triple(seededOwnerId, seededNoteId, tagIds.takeLast(2))
+        }
+
+        val executor = Executors.newFixedThreadPool(2)
+        val ready = CountDownLatch(2)
+        val start = CountDownLatch(1)
+        val futures = racingTagIds.map { tagId ->
+            executor.submit<String?> {
+                connection().use { racingConnection ->
+                    racingConnection.createStatement().use { statement ->
+                        statement.execute("SET statement_timeout = '8s'")
+                    }
+                    ready.countDown()
+                    check(start.await(5, TimeUnit.SECONDS)) { "Timed out waiting to start tag race" }
+                    try {
+                        insertNoteTag(racingConnection, ownerId, noteId, tagId)
+                        racingConnection.commit()
+                        null
+                    } catch (error: PSQLException) {
+                        racingConnection.rollback()
+                        error.sqlState
+                    }
+                }
+            }
+        }
+
+        val outcomes = try {
+            assertTrue(ready.await(5, TimeUnit.SECONDS), "Racing transactions did not become ready")
+            start.countDown()
+            futures.map { it.get(12, TimeUnit.SECONDS) }
+        } finally {
+            start.countDown()
+            futures.forEach { it.cancel(true) }
+            executor.shutdownNow()
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS), "Tag race executor did not stop")
+        }
+
+        assertEquals(1, outcomes.count { it == null })
+        assertEquals(listOf("23514"), outcomes.filterNotNull())
+        connection().use { verification ->
+            assertEquals(20, countRows(verification, "note_tags", "note_id", noteId))
+        }
+    }
+
+    @Test
     fun refreshSessionsEnforceRotationFamilyExpiryAndRevocation() {
         connection().use { connection ->
             val ownerId = insertUser(connection, "sessions@example.com", "session-writer")
@@ -243,7 +410,7 @@ class SchemaIntegrationTest {
             )
             connection.commit()
 
-            assertFailsWith<PSQLException> {
+            assertSqlState("23503") {
                 insertRefreshSession(
                     connection = connection,
                     ownerId = ownerId,
@@ -256,7 +423,7 @@ class SchemaIntegrationTest {
             }
             connection.rollback()
 
-            assertFailsWith<PSQLException> {
+            assertSqlState("23514") {
                 insertRefreshSession(
                     connection = connection,
                     ownerId = ownerId,
@@ -268,7 +435,7 @@ class SchemaIntegrationTest {
             }
             connection.rollback()
 
-            assertFailsWith<PSQLException> {
+            assertSqlState("23514") {
                 insertRefreshSession(
                     connection = connection,
                     ownerId = ownerId,
@@ -278,41 +445,175 @@ class SchemaIntegrationTest {
                 )
             }
             connection.rollback()
+
+            listOf("c".repeat(63), "C".repeat(64), "g".repeat(64)).forEach { hash ->
+                assertSqlState("23514") {
+                    insertRefreshSession(
+                        connection,
+                        ownerId,
+                        familyId,
+                        tokenHash = hash,
+                    )
+                }
+                connection.rollback()
+            }
+
+            assertSqlState("23514") {
+                insertRefreshSession(
+                    connection,
+                    ownerId,
+                    familyId,
+                    tokenHash = "1".repeat(64),
+                    replacementTokenHash = replacementHash,
+                    revoked = false,
+                )
+            }
+            connection.rollback()
+            assertSqlState("23514") {
+                insertRefreshSession(
+                    connection,
+                    ownerId,
+                    familyId,
+                    tokenHash = "2".repeat(64),
+                    replacementTokenHash = "G".repeat(64),
+                    revoked = true,
+                )
+            }
+            connection.rollback()
+            assertSqlState("23503") {
+                insertRefreshSession(
+                    connection,
+                    ownerId,
+                    familyId,
+                    tokenHash = "3".repeat(64),
+                    replacementTokenHash = "9".repeat(64),
+                    revoked = true,
+                )
+                connection.commit()
+            }
+            connection.rollback()
+
+            listOf("last_used_at", "revoked_at").forEachIndexed { index, timestampColumn ->
+                assertSqlState("23514") {
+                    insertRefreshSessionWithPastTimestamp(
+                        connection,
+                        ownerId,
+                        familyId,
+                        tokenHash = (index + 4).toString().repeat(64),
+                        timestampColumn = timestampColumn,
+                    )
+                }
+                connection.rollback()
+            }
         }
     }
 
     @Test
-    fun oauthTransactionsEnforceVerifierCompletionAndLinkOwnerConstraints() {
+    fun oauthTransactionsEnforceHashNonceVerifierExpiryCompletionAndLinkConstraints() {
         connection().use { connection ->
             val ownerId = insertUser(connection, "oauth@example.com", "oauth-writer")
 
             insertOauthTransaction(connection, ownerId, "a".repeat(64), "v".repeat(43))
+            insertOauthTransaction(connection, ownerId, "b".repeat(64), "v".repeat(128))
+            insertOauthTransactionWithLifecycle(
+                connection = connection,
+                linkUserId = ownerId,
+                stateHash = "c".repeat(64),
+                codeVerifier = "v".repeat(43),
+                completionCodeHash = "d".repeat(64),
+                completed = true,
+            )
             connection.commit()
 
-            assertFailsWith<PSQLException> {
-                insertOauthTransaction(connection, ownerId, "b".repeat(64), "short")
-            }
-            connection.rollback()
-            assertFailsWith<PSQLException> {
-                insertOauthTransaction(connection, UUID.randomUUID(), "c".repeat(64), "v".repeat(43))
-            }
-            connection.rollback()
-            assertFailsWith<PSQLException> {
-                connection.prepareStatement(
-                    """
-                    INSERT INTO oauth_transactions (
-                        id, state_hash, nonce, code_verifier, completion_challenge,
-                        return_uri, completion_code_hash, expires_at
-                    ) VALUES (?, ?, 'nonce', ?, 'challenge', 'figurenote://oauth', ?, now() + interval '10 minutes')
-                    """.trimIndent(),
-                ).use { statement ->
-                    statement.setObject(1, UUID.randomUUID())
-                    statement.setString(2, "d".repeat(64))
-                    statement.setString(3, "v".repeat(43))
-                    statement.setString(4, "e".repeat(64))
-                    statement.executeUpdate()
+            listOf("e".repeat(63), "E".repeat(64), "g".repeat(64)).forEach { stateHash ->
+                assertSqlState("23514") {
+                    insertOauthTransaction(connection, ownerId, stateHash, "v".repeat(43))
                 }
+                connection.rollback()
             }
+            assertSqlState("23514") {
+                insertOauthTransactionWithLifecycle(
+                    connection,
+                    ownerId,
+                    "e".repeat(64),
+                    codeVerifier = "v".repeat(43),
+                    nonce = "",
+                )
+            }
+            connection.rollback()
+            listOf("", "short", "!".repeat(43)).forEachIndexed { index, verifier ->
+                assertSqlState("23514") {
+                    insertOauthTransaction(
+                        connection,
+                        ownerId,
+                        (index + 6).toString().repeat(64),
+                        verifier,
+                    )
+                }
+                connection.rollback()
+            }
+            assertSqlState("23503") {
+                insertOauthTransaction(connection, UUID.randomUUID(), "8".repeat(64), "v".repeat(43))
+            }
+            connection.rollback()
+
+            listOf("f".repeat(63), "F".repeat(64), "g".repeat(64)).forEach { hash ->
+                assertSqlState("23514") {
+                    insertOauthTransactionWithLifecycle(
+                        connection,
+                        ownerId,
+                        "9".repeat(64),
+                        codeVerifier = "v".repeat(43),
+                        completionCodeHash = hash,
+                        completed = true,
+                    )
+                }
+                connection.rollback()
+            }
+            assertSqlState("23514") {
+                insertOauthTransactionWithLifecycle(
+                    connection,
+                    ownerId,
+                    "c".repeat(63) + "d",
+                    codeVerifier = "v".repeat(43),
+                    completionCodeHash = "e".repeat(64),
+                    completed = false,
+                )
+            }
+            connection.rollback()
+            assertSqlState("23514") {
+                insertOauthTransactionWithLifecycle(
+                    connection,
+                    ownerId,
+                    "d".repeat(63) + "e",
+                    codeVerifier = "v".repeat(43),
+                    completionCodeHash = null,
+                    completed = true,
+                )
+            }
+            connection.rollback()
+            assertSqlState("23514") {
+                insertOauthTransactionWithLifecycle(
+                    connection,
+                    ownerId,
+                    "e".repeat(63) + "f",
+                    codeVerifier = "v".repeat(43),
+                    expiresInFuture = false,
+                )
+            }
+            connection.rollback()
+            assertSqlState("23514") {
+                insertOauthTransactionWithLifecycle(
+                    connection,
+                    ownerId,
+                    "f".repeat(63) + "0",
+                    codeVerifier = "v".repeat(43),
+                    completionCodeHash = "0".repeat(64),
+                    completed = true,
+                    completedBeforeCreation = true,
+                )
+            }
+            connection.rollback()
         }
     }
 
@@ -415,7 +716,12 @@ class SchemaIntegrationTest {
             }
         }
 
-    private fun insertUser(connection: Connection, email: String, handle: String): UUID {
+    private fun insertUser(
+        connection: Connection,
+        email: String,
+        handle: String,
+        displayName: String = "Quiet Writer",
+    ): UUID {
         val id = UUID.randomUUID()
         connection.prepareStatement(
             "INSERT INTO users (id, email, handle, display_name) VALUES (?, ?, ?, ?)",
@@ -423,11 +729,34 @@ class SchemaIntegrationTest {
             statement.setObject(1, id)
             statement.setString(2, email)
             statement.setString(3, handle)
-            statement.setString(4, "Quiet Writer")
+            statement.setString(4, displayName)
             statement.executeUpdate()
         }
         connection.commit()
         return id
+    }
+
+    private fun insertVersionedNote(
+        connection: Connection,
+        ownerId: UUID,
+        revision: Long,
+        syncVersion: Long,
+        contentFingerprint: String,
+    ) {
+        connection.prepareStatement(
+            """
+            INSERT INTO notes (
+                id, owner_id, title, markdown, content_fingerprint, revision, sync_version
+            ) VALUES (?, ?, '', '', ?, ?, ?)
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setObject(1, UUID.randomUUID())
+            statement.setObject(2, ownerId)
+            statement.setString(3, contentFingerprint)
+            statement.setLong(4, revision)
+            statement.setLong(5, syncVersion)
+            statement.executeUpdate()
+        }
     }
 
     private fun insertNote(
@@ -478,6 +807,31 @@ class SchemaIntegrationTest {
         return id
     }
 
+    private data class TagValues(
+        val name: String,
+        val normalizedName: String,
+        val revision: Long,
+        val syncVersion: Long,
+    )
+
+    private fun insertVersionedTag(connection: Connection, ownerId: UUID, values: TagValues) {
+        connection.prepareStatement(
+            """
+            INSERT INTO tags (
+                id, owner_id, name, normalized_name, revision, sync_version
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setObject(1, UUID.randomUUID())
+            statement.setObject(2, ownerId)
+            statement.setString(3, values.name)
+            statement.setString(4, values.normalizedName)
+            statement.setLong(5, values.revision)
+            statement.setLong(6, values.syncVersion)
+            statement.executeUpdate()
+        }
+    }
+
     private fun insertNoteTag(connection: Connection, ownerId: UUID, noteId: UUID, tagId: UUID) {
         connection.prepareStatement(
             "INSERT INTO note_tags (owner_id, note_id, tag_id) VALUES (?, ?, ?)",
@@ -520,27 +874,84 @@ class SchemaIntegrationTest {
         }
     }
 
+    private fun insertRefreshSessionWithPastTimestamp(
+        connection: Connection,
+        ownerId: UUID,
+        familyId: UUID,
+        tokenHash: String,
+        timestampColumn: String,
+    ) {
+        require(timestampColumn == "last_used_at" || timestampColumn == "revoked_at")
+        connection.prepareStatement(
+            """
+            INSERT INTO refresh_sessions (
+                id, user_id, family_id, token_hash, expires_at, $timestampColumn
+            ) VALUES (?, ?, ?, ?, now() + interval '1 day', now() - interval '1 day')
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setObject(1, UUID.randomUUID())
+            statement.setObject(2, ownerId)
+            statement.setObject(3, familyId)
+            statement.setString(4, tokenHash)
+            statement.executeUpdate()
+        }
+    }
+
     private fun insertOauthTransaction(
         connection: Connection,
         linkUserId: UUID,
         stateHash: String,
         codeVerifier: String,
+    ) = insertOauthTransactionWithLifecycle(
+        connection = connection,
+        linkUserId = linkUserId,
+        stateHash = stateHash,
+        codeVerifier = codeVerifier,
+    )
+
+    private fun insertOauthTransactionWithLifecycle(
+        connection: Connection,
+        linkUserId: UUID?,
+        stateHash: String,
+        codeVerifier: String,
+        nonce: String = "nonce",
+        completionCodeHash: String? = null,
+        completed: Boolean = false,
+        expiresInFuture: Boolean = true,
+        completedBeforeCreation: Boolean = false,
     ) {
         connection.prepareStatement(
             """
             INSERT INTO oauth_transactions (
                 id, state_hash, nonce, code_verifier, completion_challenge,
-                return_uri, link_user_id, expires_at
-            ) VALUES (?, ?, 'nonce', ?, 'challenge', 'figurenote://oauth', ?, now() + interval '10 minutes')
+                return_uri, link_user_id, completion_code_hash, created_at, expires_at, completed_at
+            ) VALUES (
+                ?, ?, ?, ?, 'challenge', 'figurenote://oauth', ?, ?, now(),
+                now() + CASE WHEN ? THEN interval '10 minutes' ELSE interval '-1 minute' END,
+                CASE
+                    WHEN ? THEN now() + CASE WHEN ? THEN interval '-1 minute' ELSE interval '0 seconds' END
+                    ELSE NULL
+                END
+            )
             """.trimIndent(),
         ).use { statement ->
             statement.setObject(1, UUID.randomUUID())
             statement.setString(2, stateHash)
-            statement.setString(3, codeVerifier)
-            statement.setObject(4, linkUserId)
+            statement.setString(3, nonce)
+            statement.setString(4, codeVerifier)
+            statement.setObject(5, linkUserId)
+            statement.setString(6, completionCodeHash)
+            statement.setBoolean(7, expiresInFuture)
+            statement.setBoolean(8, completed)
+            statement.setBoolean(9, completedBeforeCreation)
             statement.executeUpdate()
         }
     }
+
+    private fun assertSqlState(expected: String, block: () -> Unit): PSQLException =
+        assertFailsWith<PSQLException>(block = block).also { error ->
+            assertEquals(expected, error.sqlState)
+        }
 
     private fun insertProcessedOperation(connection: Connection, ownerId: UUID, operationId: UUID) {
         connection.prepareStatement(
