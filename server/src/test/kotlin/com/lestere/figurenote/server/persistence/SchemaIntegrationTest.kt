@@ -274,8 +274,41 @@ class SchemaIntegrationTest {
             }
             connection.rollback()
 
+            assertSqlState("23503") {
+                insertNoteTag(connection, secondOwner, noteId, secondTagId)
+            }
+            connection.rollback()
+
             insertNoteTag(connection, firstOwner, noteId, firstTagId)
             connection.commit()
+        }
+    }
+
+    @Test
+    fun tombstonedTagReleasesTheOwnerNormalizedName() {
+        connection().use { connection ->
+            val ownerId = insertUser(connection, "tag-reuse@example.com", "tag-reuse")
+            val tombstonedTagId = insertTag(connection, ownerId, "Kotlin", "kotlin")
+            connection.prepareStatement(
+                "UPDATE tags SET deleted_at = now() WHERE id = ? AND owner_id = ?",
+            ).use { statement ->
+                statement.setObject(1, tombstonedTagId)
+                statement.setObject(2, ownerId)
+                assertEquals(1, statement.executeUpdate())
+            }
+            connection.commit()
+
+            insertTag(connection, ownerId, "Kotlin replacement", "kotlin")
+
+            connection.prepareStatement(
+                "SELECT count(*) FROM tags WHERE owner_id = ? AND normalized_name = 'kotlin'",
+            ).use { statement ->
+                statement.setObject(1, ownerId)
+                statement.executeQuery().use { result ->
+                    assertTrue(result.next())
+                    assertEquals(2, result.getInt(1))
+                }
+            }
         }
     }
 
@@ -410,6 +443,16 @@ class SchemaIntegrationTest {
             )
             connection.commit()
 
+            assertSqlState("23505") {
+                insertRefreshSession(
+                    connection = connection,
+                    ownerId = ownerId,
+                    familyId = UUID.randomUUID(),
+                    tokenHash = replacementHash,
+                )
+            }
+            connection.rollback()
+
             assertSqlState("23503") {
                 insertRefreshSession(
                     connection = connection,
@@ -525,6 +568,22 @@ class SchemaIntegrationTest {
             )
             connection.commit()
 
+            assertSqlState("23505") {
+                insertOauthTransaction(connection, ownerId, "a".repeat(64), "v".repeat(43))
+            }
+            connection.rollback()
+            assertSqlState("23505") {
+                insertOauthTransactionWithLifecycle(
+                    connection = connection,
+                    linkUserId = ownerId,
+                    stateHash = "4".repeat(64),
+                    codeVerifier = "v".repeat(43),
+                    completionCodeHash = "d".repeat(64),
+                    completed = true,
+                )
+            }
+            connection.rollback()
+
             listOf("e".repeat(63), "E".repeat(64), "g".repeat(64)).forEach { stateHash ->
                 assertSqlState("23514") {
                     insertOauthTransaction(connection, ownerId, stateHash, "v".repeat(43))
@@ -538,6 +597,26 @@ class SchemaIntegrationTest {
                     "e".repeat(64),
                     codeVerifier = "v".repeat(43),
                     nonce = "",
+                )
+            }
+            connection.rollback()
+            assertSqlState("23514") {
+                insertOauthTransactionWithLifecycle(
+                    connection = connection,
+                    linkUserId = ownerId,
+                    stateHash = "5".repeat(64),
+                    codeVerifier = "v".repeat(43),
+                    completionChallenge = "",
+                )
+            }
+            connection.rollback()
+            assertSqlState("23514") {
+                insertOauthTransactionWithLifecycle(
+                    connection = connection,
+                    linkUserId = ownerId,
+                    stateHash = "5".repeat(64),
+                    codeVerifier = "v".repeat(43),
+                    returnUri = "",
                 )
             }
             connection.rollback()
@@ -915,6 +994,8 @@ class SchemaIntegrationTest {
         stateHash: String,
         codeVerifier: String,
         nonce: String = "nonce",
+        completionChallenge: String = "challenge",
+        returnUri: String = "figurenote://oauth",
         completionCodeHash: String? = null,
         completed: Boolean = false,
         expiresInFuture: Boolean = true,
@@ -926,7 +1007,7 @@ class SchemaIntegrationTest {
                 id, state_hash, nonce, code_verifier, completion_challenge,
                 return_uri, link_user_id, completion_code_hash, created_at, expires_at, completed_at
             ) VALUES (
-                ?, ?, ?, ?, 'challenge', 'figurenote://oauth', ?, ?, now(),
+                ?, ?, ?, ?, ?, ?, ?, ?, now(),
                 now() + CASE WHEN ? THEN interval '10 minutes' ELSE interval '-1 minute' END,
                 CASE
                     WHEN ? THEN now() + CASE WHEN ? THEN interval '-1 minute' ELSE interval '0 seconds' END
@@ -939,11 +1020,13 @@ class SchemaIntegrationTest {
             statement.setString(2, stateHash)
             statement.setString(3, nonce)
             statement.setString(4, codeVerifier)
-            statement.setObject(5, linkUserId)
-            statement.setString(6, completionCodeHash)
-            statement.setBoolean(7, expiresInFuture)
-            statement.setBoolean(8, completed)
-            statement.setBoolean(9, completedBeforeCreation)
+            statement.setString(5, completionChallenge)
+            statement.setString(6, returnUri)
+            statement.setObject(7, linkUserId)
+            statement.setString(8, completionCodeHash)
+            statement.setBoolean(9, expiresInFuture)
+            statement.setBoolean(10, completed)
+            statement.setBoolean(11, completedBeforeCreation)
             statement.executeUpdate()
         }
     }
