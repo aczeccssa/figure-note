@@ -1,0 +1,60 @@
+# Dependency compatibility matrix
+
+Evidence was captured on 2026-07-16 (Asia/Shanghai). Upstream declarations below list the targets relevant to Figure Note rather than every target badge published upstream. The referenced Klibs metadata declares Android, JVM/Desktop, iOS, and Wasm for the listed multiplatform libraries; Cloudy also declares Wasm but omits JavaScript. Figure Note has a `wasmJs` target and intentionally has no JavaScript target. Gradle compilation remains authoritative over catalog metadata.
+
+## Gradle evidence
+
+| Gate | Command | Exact result |
+| --- | --- | --- |
+| Baseline Android/JVM | `./gradlew :shared:compileAndroidMain :shared:compileKotlinJvm` | `BUILD SUCCESSFUL in 10s`; 21 actionable tasks (19 executed, 2 up-to-date). `compileAndroidMain` is the Android KMP task exposed by AGP 9; the requested `compileKotlinAndroid` task does not exist. |
+| Baseline iOS | `./gradlew :shared:compileKotlinIosSimulatorArm64` | `BUILD SUCCESSFUL in 7s`; 14 actionable tasks (9 executed, 5 up-to-date). |
+| Baseline Wasm | `./gradlew :shared:compileKotlinIosSimulatorArm64 :shared:compileKotlinWasmJs` | `BUILD FAILED in 23s` before compilation. Maven Central and Google Maven terminated TLS handshakes for existing Compose Foundation and Lifecycle Wasm artifacts. This reproduced before the dependencies in this matrix were added. |
+| Locked Android/JVM | `./gradlew :shared:compileAndroidMain :shared:compileKotlinJvm` | `BUILD FAILED in 26s` during root classpath resolution. Maven Central terminated the TLS handshake for `com.google.devtools.ksp:symbol-processing-gradle-plugin:2.3.10`; no target compilation or library compatibility check ran. |
+| Locked iOS/Wasm | `./gradlew :shared:compileKotlinIosSimulatorArm64 :shared:compileKotlinWasmJs` | Stopped with exit 130 after more than 60 seconds without task output while Gradle waited in repository/plugin resolution. No compiler or source-set compatibility error was emitted. The pass was not retried. |
+| Locked server | `./gradlew :server:compileKotlin` | `BUILD SUCCESSFUL in 22s`; 4 actionable tasks (3 executed, 1 up-to-date). The server remains JVM 17 and uses Vert.x, not Ktor server artifacts. |
+| Build-script configuration | `./gradlew :shared:tasks --offline` | `BUILD SUCCESSFUL in 1s`; the KMP, KSP, Room 3, JVM 21, and source-set DSL evaluates, and Android, JVM, iOS, and Wasm tasks remain registered. |
+
+The “Actual Gradle result” column below therefore records configuration success plus the target evidence honestly available in this environment. “Not compiled” means artifact resolution stopped before Kotlin compilation; it is not evidence that the coordinate is incompatible.
+
+## Locked production libraries
+
+| Capability | Exact coordinate | Version | Intended production responsibility | Declared Figure Note targets | Actual Gradle result | Fallback or gate |
+| --- | --- | --- | --- | --- | --- | --- |
+| Liquid glass | `io.github.kyant0:backdrop` | `2.0.0` | Shared backdrop and liquid-glass material | Android, JVM, iOS, Wasm | Build script configured; Android/JVM not compiled because KSP TLS failed first; iOS/Wasm not compiled because resolution was stopped | `GlassRenderer` selects the approved translucent inner-border surface when live effects are unavailable or reduced. |
+| Blur | `com.github.skydoves:cloudy` | `0.7.1` | Static and overlay blur | Android, JVM, iOS, Wasm; JavaScript omitted | Same locked shared-gate result | `BlurRenderer` uses native blur or a non-blurred translucent surface. No JS fallback is needed because the project has no JS target. |
+| Calendar | `com.kizitonwose.calendar:compose-multiplatform` | `2.10.1` | Shared date navigation and activity calendar | Android, JVM, iOS, Wasm | Same locked shared-gate result | The calendar capability can render a basic Compose date grid without the library. |
+| Tabler icons | `moe.tlaster.compose.icons:tabler-icons` | `1.3.0` | One shared icon family for navigation and actions | Android, JVM, iOS, Wasm | Same locked shared-gate result | The design-system icon capability can use bundled Compose vectors or text labels. |
+| Markdown Material 3 renderer | `com.mikepenz:multiplatform-markdown-renderer-m3` | `0.43.0` | Render Markdown preview in the shared UI | Android, JVM, iOS, Wasm | Same locked shared-gate result; shared/Desktop compile at JVM 21 because upstream JVM metadata requires it | The preview capability falls back to safe plain text while retaining the Markdown source. |
+| Markdown code renderer | `com.mikepenz:multiplatform-markdown-renderer-code` | `0.43.0` | Render fenced code blocks | Android, JVM, iOS, Wasm | Same locked shared-gate result; shared/Desktop compile at JVM 21 | Fenced blocks fall back to monospaced plain text. |
+| Compose charts | `io.github.ehsannarmani:compose-charts` | `0.2.5` | Activity and synchronization charts | Android, JVM, iOS, Wasm | Same locked shared-gate result | The analytics capability renders accessible totals and simple Compose Canvas bars. |
+| Ktor client core | `io.ktor:ktor-client-core` | `3.5.1` | Shared HTTP transport | Android, JVM, iOS, Wasm | Same locked shared-gate result | Network failures surface through the repository contract; no server-side Ktor is present. |
+| Ktor content negotiation | `io.ktor:ktor-client-content-negotiation` | `3.5.1` | Install negotiated response serialization | Android, JVM, iOS, Wasm | Same locked shared-gate result | Protocol decoding is a build gate; malformed payloads fail closed. |
+| Ktor JSON | `io.ktor:ktor-serialization-kotlinx-json` | `3.5.1` | Connect Ktor content negotiation to kotlinx.serialization JSON | Android, JVM, iOS, Wasm | Same locked shared-gate result | Wire JSON remains the contract; there is no alternate production codec. |
+| Ktor auth | `io.ktor:ktor-client-auth` | `3.5.1` | Client authentication and refresh integration | Android, JVM, iOS, Wasm | Same locked shared-gate result | The common auth interceptor can attach credentials explicitly if the plugin is gated later. |
+| Ktor mock | `io.ktor:ktor-client-mock` | `3.5.1` | Deterministic common tests for transport and refresh behavior | Android, JVM, iOS, Wasm | Declared in `commonTest`; test compilation was not run because the task requested production compile gates | Tests can inject a repository fake at the same transport boundary. |
+| Ktor OkHttp engine | `io.ktor:ktor-client-okhttp` | `3.5.1` | Android HTTP engine | Android/JVM artifact, used only by `androidMain` | Android not compiled because KSP plugin TLS failed first | Android engine selection is a platform capability; no cross-target leakage. |
+| Ktor Darwin engine | `io.ktor:ktor-client-darwin` | `3.5.1` | iOS HTTP engine | Apple targets, used only by `iosMain` | iOS not compiled because resolution was stopped; baseline iOS compiled | The iOS client factory is the gate; no JVM engine is substituted. |
+| Ktor CIO engine | `io.ktor:ktor-client-cio` | `3.5.1` | Desktop HTTP engine | JVM and other supported Ktor targets, used only by `jvmMain` | JVM not compiled because KSP plugin TLS failed first | The Desktop client factory owns engine selection. |
+| Ktor browser/Wasm engine | `io.ktor:ktor-client-js` | `3.5.1` | Browser-supported Ktor engine for the `wasmJs` target | JavaScript and Wasm, used only by `wasmJsMain` | Wasm not compiled; baseline resolution already failed on existing Compose/Lifecycle TLS | The browser transport capability can use `fetch` behind the same repository contract if this engine later fails a real compile. |
+| Coil Compose | `io.coil-kt.coil3:coil-compose` | `3.5.0` | Remote avatars and safe Markdown images | Android, JVM, iOS, Wasm | Same locked shared-gate result | The image capability shows a placeholder and can offer the safe external URL. |
+| Coil Ktor 3 network | `io.coil-kt.coil3:coil-network-ktor3` | `3.5.0` | Fetch Coil images through the Ktor 3 stack | Android, JVM, iOS, Wasm | Same locked shared-gate result | Platform image loading or the placeholder path remains available. |
+| Okio | `com.squareup.okio:okio` | `3.17.0` | Buffered Markdown transfer and content fingerprints | Android, JVM, iOS, Wasm | Same locked shared-gate result | `ContentDigest` uses Web Crypto or a native digest implementation when Okio is unavailable. |
+| Paging | `androidx.paging:paging-common` | `3.5.0` | Private-note and public-feed pagination | Android, JVM, iOS, Wasm | Same locked shared-gate result | `PagedCollection` uses the approved immutable cursor-window implementation. |
+| Serialization JSON | `org.jetbrains.kotlinx:kotlinx-serialization-json` | `1.11.0` | Shared API JSON encoding and decoding | Android, JVM, iOS, Wasm | Already compiled in the baseline through `api-contract`; locked server compile also succeeded | This is a wire-contract build gate; decoding errors fail closed. |
+| Room 3 runtime | `androidx.room3:room3-runtime` | `3.0.0` | Local database runtime for Android, iOS, and Desktop | Android, JVM, iOS, Wasm | Shared configuration succeeds; target compilation did not reach dependency resolution | Production Room code generation is configured only for Android, iOS, and JVM. The approved Wasm implementation remains IndexedDB even though Room 3 publishes Wasm metadata. |
+| Room 3 compiler | `androidx.room3:room3-compiler` | `3.0.0` | KSP generation for future Room entities and DAOs | Host processor for Android, JVM, and iOS compilations | `kspAndroid`, `kspJvm`, `kspIosArm64`, and `kspIosSimulatorArm64` configurations evaluate; no entities exist yet, as required | Wasm has no Room processor configuration and uses IndexedDB. Schema output is locked to `shared/schemas` when entities are introduced. |
+| Store 5 | `org.mobilenativefoundation.store:store5` | `5.1.0-alpha10` | Cache/network coordination behind repositories | Android, JVM, iOS, Wasm | Same locked shared-gate result | `CachedStore` falls back to local flows plus a mutexed Ktor fetch. |
+| Voyager core | `cafe.adriel.voyager:voyager-core` | `2.2.21-1.10.3` | Shared screen and navigation primitives | Android, JVM, iOS, Wasm | Same locked shared-gate result | The common route model can drive a minimal state-based navigator. |
+| Voyager navigator | `cafe.adriel.voyager:voyager-navigator` | `2.2.21-1.10.3` | Shared back stack and navigation host | Android, JVM, iOS, Wasm | Same locked shared-gate result | Same route-state fallback as Voyager core. |
+| Voyager screen model | `cafe.adriel.voyager:voyager-screenmodel` | `2.2.21-1.10.3` | Lifecycle-aware shared presentation models | Android, JVM, iOS, Wasm | Same locked shared-gate result | Existing lifecycle ViewModels can host presentation state. |
+| Voyager transitions | `cafe.adriel.voyager:voyager-transitions` | `2.2.21-1.10.3` | Shared navigation transitions | Android, JVM, iOS, Wasm | Same locked shared-gate result | Navigation remains functional with transitions disabled. |
+| Multiplatform Settings | `com.russhwolf:multiplatform-settings` | `1.3.0` | Non-sensitive user preferences only | Android, JVM, iOS, Wasm | Same locked shared-gate result | A platform preference adapter or in-memory defaults implement the same capability; tokens are never stored here. |
+
+## Build plugins and JVM policy
+
+| Tool | Locked plugin/version | Configuration result |
+| --- | --- | --- |
+| KSP | `com.google.devtools.ksp` `2.3.10` | Alias is applied to `shared`; all four Room processor configurations are registered. The first locked compile was blocked downloading the plugin JAR by a Maven TLS termination; later offline shared configuration succeeded after the artifact became available. |
+| Room 3 Gradle plugin | `androidx.room3` `3.0.0` | Alias is applied to `shared`; `room3.schemaDirectory("$projectDir/schemas")` evaluates without creating entities or schema files. |
+| Shared/Desktop JVM | JVM 21 | `shared` JVM and `desktopApp` compilation/toolchains are set to 21 for Backdrop and Markdown JVM bytecode compatibility. |
+| Server JVM | JVM 17 | Preserved. The locked server compile succeeded with the existing Hibernate Reactive, PostgreSQL, Testcontainers, and Vert.x `5.1.3` versions. |
