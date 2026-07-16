@@ -34,7 +34,7 @@ CREATE TABLE password_credentials (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT password_credentials_argon2id_format CHECK (
         password_hash ~
-            '^[$]argon2id[$]v=19[$]m=[0-9]+,t=[0-9]+,p=[0-9]+[$][A-Za-z0-9+/]+={0,2}[$][A-Za-z0-9+/]+={0,2}$'
+            '^[$]argon2id[$]v=19[$]m=[1-9][0-9]*,t=[1-9][0-9]*,p=[1-9][0-9]*[$][A-Za-z0-9+/]+={0,2}[$][A-Za-z0-9+/]+={0,2}$'
     )
 );
 
@@ -111,6 +111,14 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    -- Keep locking separate so READ COMMITTED validation sees a prior holder's commit.
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended(
+            'refresh_sessions:' || NEW.user_id::text || ':' || NEW.family_id::text,
+            0
+        )
+    );
+
     IF EXISTS (
         WITH RECURSIVE walk (
             token_hash,
@@ -163,6 +171,20 @@ BEGIN
         RAISE EXCEPTION 'Replacement refresh session must be strictly newer than its predecessor'
             USING ERRCODE = '23514',
                   CONSTRAINT = 'refresh_sessions_replacement_newer';
+    END IF;
+
+    IF (
+        SELECT count(*) > 0
+            AND count(*) FILTER (
+                WHERE session.replacement_token_hash IS NULL
+            ) <> 1
+        FROM refresh_sessions AS session
+        WHERE session.user_id = NEW.user_id
+          AND session.family_id = NEW.family_id
+    ) THEN
+        RAISE EXCEPTION 'Refresh session family must form one connected replacement chain'
+            USING ERRCODE = '23514',
+                  CONSTRAINT = 'refresh_sessions_family_single_chain';
     END IF;
 
     RETURN NULL;

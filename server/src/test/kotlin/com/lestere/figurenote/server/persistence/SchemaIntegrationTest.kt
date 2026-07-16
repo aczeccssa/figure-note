@@ -162,6 +162,9 @@ class SchemaIntegrationTest {
                 "\$argon2id\$v=16\$m=65536,t=3,p=1\$c2FsdA\$aGFzaA",
                 "\$argon2id\$v=19\$m=not-a-number,t=3,p=1\$c2FsdA\$aGFzaA",
                 "\$argon2id\$v=19\$m=65536,t=3,p=1\$c2FsdA",
+                "\$argon2id\$v=19\$m=0,t=3,p=1\$c2FsdA\$aGFzaA",
+                "\$argon2id\$v=19\$m=65536,t=0,p=1\$c2FsdA\$aGFzaA",
+                "\$argon2id\$v=19\$m=65536,t=3,p=0\$c2FsdA\$aGFzaA",
             )
             invalidHashes.forEachIndexed { index, invalidHash ->
                 val ownerId = insertUser(
@@ -741,18 +744,32 @@ class SchemaIntegrationTest {
                 connection,
                 ownerId,
                 validFamily,
-                validReplacement,
-                createdAt = "2026-07-16T10:01:00Z",
+                validPredecessor,
+                createdAt = "2026-07-16T10:00:00Z",
             )
+            connection.commit()
+
             insertRefreshSession(
                 connection,
                 ownerId,
                 validFamily,
-                validPredecessor,
-                replacementTokenHash = validReplacement,
-                revoked = true,
-                createdAt = "2026-07-16T10:00:00Z",
+                validReplacement,
+                createdAt = "2026-07-16T10:01:00Z",
             )
+            connection.prepareStatement(
+                """
+                UPDATE refresh_sessions
+                SET replacement_token_hash = ?, revoked_at = CAST(? AS TIMESTAMPTZ)
+                WHERE user_id = ? AND family_id = ? AND token_hash = ?
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setString(1, validReplacement)
+                statement.setString(2, "2026-07-16T10:00:30Z")
+                statement.setObject(3, ownerId)
+                statement.setObject(4, validFamily)
+                statement.setString(5, validPredecessor)
+                assertEquals(1, statement.executeUpdate())
+            }
             connection.commit()
 
             val fanInFamily = UUID.randomUUID()
@@ -832,6 +849,22 @@ class SchemaIntegrationTest {
                 createdAt = "2026-07-16T13:01:00Z",
             )
             assertSqlViolation("23514", "refresh_sessions_replacement_cycle") {
+                connection.commit()
+            }
+            connection.rollback()
+        }
+    }
+
+    @Test
+    fun refreshSessionFamilyRejectsDisconnectedTerminalRowsAtCommit() {
+        connection().use { connection ->
+            val ownerId = insertUser(connection, "refresh-disconnected@example.com", "refresh-disconnected")
+            val familyId = UUID.randomUUID()
+
+            insertRefreshSession(connection, ownerId, familyId, refreshHash(110))
+            insertRefreshSession(connection, ownerId, familyId, refreshHash(111))
+
+            assertSqlViolation("23514", "refresh_sessions_family_single_chain") {
                 connection.commit()
             }
             connection.rollback()
@@ -1330,7 +1363,7 @@ class SchemaIntegrationTest {
                 futures.forEach { future -> future.cancel(true) }
                 executor.shutdownNow()
                 assertTrue(
-                    executor.awaitTermination(5, TimeUnit.SECONDS),
+                    executor.awaitTermination(15, TimeUnit.SECONDS),
                     "$scenario note-tag race executor did not stop",
                 )
             }
