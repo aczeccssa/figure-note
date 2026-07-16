@@ -144,6 +144,41 @@ class AppConfigTest {
         }
     }
 
+    @Test
+    fun configRejectsExplicitEmptyPorts() {
+        assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(
+                validEnvironment() +
+                    ("FIGURE_NOTE_DATABASE_URL" to
+                        "postgresql://localhost:/figure_note"),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(
+                validEnvironment() +
+                    ("FIGURE_NOTE_ALLOWED_ORIGINS" to "https://notes.example.com:"),
+            )
+        }
+    }
+
+    @Test
+    fun configAllowsAbsentPortsAndValidIpv6Ports() {
+        val withoutPorts = AppConfig.fromEnvironment(
+            validEnvironment() +
+                ("FIGURE_NOTE_DATABASE_URL" to "postgresql://localhost/figure_note") +
+                ("FIGURE_NOTE_ALLOWED_ORIGINS" to "https://notes.example.com"),
+        )
+        assertEquals("postgresql://localhost/figure_note", withoutPorts.hibernateDatabaseUrl)
+
+        val ipv6 = AppConfig.fromEnvironment(
+            validEnvironment() +
+                ("FIGURE_NOTE_DATABASE_URL" to "postgresql://[::1]:5432/figure_note") +
+                ("FIGURE_NOTE_ALLOWED_ORIGINS" to "https://[::1]:8443/"),
+        )
+        assertEquals("postgresql://[::1]:5432/figure_note", ipv6.hibernateDatabaseUrl)
+        assertEquals(setOf("https://[::1]:8443"), ipv6.allowedOrigins)
+    }
+
     private fun validEnvironment() = mapOf(
         "FIGURE_NOTE_DATABASE_URL" to "postgresql://localhost:5432/figure_note",
         "FIGURE_NOTE_DATABASE_USER" to "figure_note",

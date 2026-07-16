@@ -128,7 +128,7 @@ data class AppConfig(
             require(uri.userInfo == null) {
                 "FIGURE_NOTE_DATABASE_URL must not contain credentials"
             }
-            require(validPort(uri.port)) {
+            require(hasValidPort(uri)) {
                 "FIGURE_NOTE_DATABASE_URL must contain a valid port"
             }
             require(!uri.rawPath.isNullOrBlank() && uri.rawPath != "/") {
@@ -146,7 +146,7 @@ data class AppConfig(
             require(uri.userInfo == null) {
                 "FIGURE_NOTE_ALLOWED_ORIGINS must not contain credentials"
             }
-            require(validPort(uri.port)) {
+            require(hasValidPort(uri)) {
                 "FIGURE_NOTE_ALLOWED_ORIGINS must contain valid ports"
             }
             require(uri.rawPath.isNullOrEmpty() || uri.rawPath == "/") {
@@ -179,12 +179,16 @@ data class AppConfig(
             require(
                 uri?.scheme?.lowercase() in setOf("http", "https") &&
                     !uri?.host.isNullOrBlank() &&
-                    validPort(uri.port),
+                    hasValidPort(uri),
             ) {
                 "$key must contain absolute HTTP URLs"
             }
         }
 
-        private fun validPort(port: Int): Boolean = port == -1 || port in 1..65535
+        private fun hasValidPort(uri: URI): Boolean = when {
+            uri.port != -1 -> uri.port in 1..65535
+            uri.rawAuthority?.endsWith(':') == true -> false
+            else -> true
+        }
     }
 }
