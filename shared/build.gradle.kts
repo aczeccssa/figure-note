@@ -50,9 +50,12 @@ kotlin {
     }
 
     sourceSets {
-        androidMain.dependencies {
-            implementation(libs.compose.uiToolingPreview)
-            implementation(libs.ktor.client.okhttp)
+        androidMain {
+            kotlin.srcDir("src/roomMain/kotlin")
+            dependencies {
+                implementation(libs.ktor.client.okhttp)
+                implementation(libs.room3.runtime)
+            }
         }
         commonMain.dependencies {
             implementation(projects.apiContract)
@@ -82,7 +85,6 @@ kotlin {
             implementation(libs.multiplatform.settings)
             implementation(libs.okio)
             implementation(libs.paging.common)
-            implementation(libs.room3.runtime)
             implementation(libs.store5)
             implementation(libs.voyager.core)
             implementation(libs.voyager.navigator)
@@ -93,11 +95,19 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.ktor.client.mock)
         }
-        iosMain.dependencies {
-            implementation(libs.ktor.client.darwin)
+        iosMain {
+            kotlin.srcDir("src/roomMain/kotlin")
+            dependencies {
+                implementation(libs.ktor.client.darwin)
+                implementation(libs.room3.runtime)
+            }
         }
-        jvmMain.dependencies {
-            implementation(libs.ktor.client.cio)
+        jvmMain {
+            kotlin.srcDir("src/roomMain/kotlin")
+            dependencies {
+                implementation(libs.ktor.client.cio)
+                implementation(libs.room3.runtime)
+            }
         }
         wasmJsMain.dependencies {
             implementation(libs.ktor.client.js)

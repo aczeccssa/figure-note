@@ -17,8 +17,12 @@ kotlin {
 dependencies {
     // Ktor is intentionally client-only; the server transport remains Vert.x.
     implementation(projects.apiContract)
+    implementation(libs.argon2.jvm)
     implementation(libs.hibernate.reactive.core)
+    implementation(libs.hibernate.validator)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.logback.classic)
+    implementation(libs.vertx.auth.jwt)
     implementation(libs.vertx.lang.kotlin)
     implementation(libs.vertx.lang.kotlin.coroutines)
     implementation(libs.vertx.pg.client)
