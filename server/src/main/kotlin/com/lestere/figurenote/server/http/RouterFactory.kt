@@ -21,7 +21,23 @@ class RouterFactory(
         val router = Router.router(vertx)
         router.route().handler(RequestIdHandler())
         router.route().handler(corsHandler())
-        router.route().handler(BodyHandler.create().setBodyLimit(BODY_LIMIT_BYTES))
+        router.route().handler { context ->
+            val mediaType = context.request()
+                .getHeader(HttpHeaders.CONTENT_TYPE)
+                ?.substringBefore(';')
+                ?.trim()
+            if (mediaType.equals("multipart/form-data", ignoreCase = true)) {
+                context.fail(415)
+            } else {
+                context.next()
+            }
+        }
+        router.route().handler(
+            BodyHandler.create()
+                .setHandleFileUploads(false)
+                .setMergeFormAttributes(false)
+                .setBodyLimit(BODY_LIMIT_BYTES),
+        )
 
         router.get("/health/live").handler { context ->
             context.respondJson(200, "{\"status\":\"up\"}")
@@ -43,7 +59,24 @@ class RouterFactory(
         installers.forEach { install -> install(router) }
 
         router.errorHandler(404) { context -> context.fail(404) }
-        router.errorHandler(405) { context -> context.fail(405) }
+        router.errorHandler(405) { context ->
+            val allowedMethods = router.routes
+                .asSequence()
+                .filter { route ->
+                    route.isExactPath &&
+                        !route.isRegexPath &&
+                        route.path == context.normalizedPath()
+                }
+                .flatMap { route -> route.methods().asSequence() }
+                .map(HttpMethod::name)
+                .distinct()
+                .sorted()
+                .joinToString(", ")
+            if (allowedMethods.isNotEmpty()) {
+                context.response().putHeader(HttpHeaders.ALLOW, allowedMethods)
+            }
+            context.fail(405)
+        }
         router.route().failureHandler(ApiFailure.handler())
         return router
     }

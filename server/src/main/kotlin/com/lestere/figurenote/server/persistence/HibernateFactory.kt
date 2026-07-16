@@ -1,6 +1,7 @@
 package com.lestere.figurenote.server.persistence
 
 import com.lestere.figurenote.server.config.AppConfig
+import io.smallrye.mutiny.Uni
 import io.vertx.core.Future
 import io.vertx.core.Vertx
 import io.vertx.kotlin.coroutines.coAwait
@@ -14,6 +15,9 @@ import org.hibernate.reactive.vertx.VertxInstance
 class HibernateFactory private constructor(
     val sessionFactory: Mutiny.SessionFactory,
 ) : AutoCloseable {
+    fun validateRequiredSchema(): Uni<Void> =
+        RequiredSchemaValidator(sessionFactory).validate()
+
     suspend fun isReady(): Boolean {
         val result = Future.fromCompletionStage(
             sessionFactory.withSession { session ->
@@ -35,8 +39,8 @@ class HibernateFactory private constructor(
                 AvailableSettings.JAKARTA_JDBC_USER to config.databaseUser,
                 AvailableSettings.JAKARTA_JDBC_PASSWORD to config.databasePassword,
                 AvailableSettings.DIALECT to PostgreSQLDialect::class.java.name,
-                AvailableSettings.HBM2DDL_AUTO to "validate",
-                AvailableSettings.JAKARTA_HBM2DDL_DATABASE_ACTION to "none",
+                // RequiredSchemaValidator is authoritative until ORM mappings exist.
+                AvailableSettings.HBM2DDL_AUTO to "none",
             ),
         )
 
@@ -48,10 +52,31 @@ class HibernateFactory private constructor(
                 .applySettings(configuration.properties)
                 .addService(VertxInstance::class.java, VertxInstance { vertx })
                 .build()
-            val sessionFactory = configuration.buildSessionFactory(registry)
-                .unwrap(Mutiny.SessionFactory::class.java)
+            val sessionFactory = BootstrapResource(
+                resource = registry,
+                destroy = ReactiveServiceRegistryBuilder::destroy,
+            ).build { serviceRegistry ->
+                configuration.buildSessionFactory(serviceRegistry)
+                    .unwrap(Mutiny.SessionFactory::class.java)
+            }
             return HibernateFactory(sessionFactory)
         }
+    }
+}
+
+internal class BootstrapResource<R>(
+    private val resource: R,
+    private val destroy: (R) -> Unit,
+) {
+    fun <T> build(block: (R) -> T): T = try {
+        block(resource)
+    } catch (failure: Throwable) {
+        try {
+            destroy(resource)
+        } catch (cleanupFailure: Throwable) {
+            if (cleanupFailure !== failure) failure.addSuppressed(cleanupFailure)
+        }
+        throw failure
     }
 }
 

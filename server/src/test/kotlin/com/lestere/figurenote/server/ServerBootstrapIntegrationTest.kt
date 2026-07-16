@@ -2,6 +2,7 @@ package com.lestere.figurenote.server
 
 import com.lestere.figurenote.server.config.AppConfig
 import com.lestere.figurenote.server.persistence.HibernateFactory
+import com.lestere.figurenote.server.persistence.SchemaMismatchException
 import io.vertx.core.Vertx
 import kotlinx.coroutines.runBlocking
 import org.testcontainers.containers.PostgreSQLContainer
@@ -9,14 +10,16 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ServerBootstrapIntegrationTest {
     @Test
-    fun realPostgresBootstrapReadinessAndOwnedShutdown() {
+    fun packagedSchemaValidationBootstrapReadinessAndOwnedShutdown() {
         val postgres = PostgreSQLContainer<Nothing>("postgres:17-alpine")
         var vertx: Vertx? = null
         var hibernateFactory: HibernateFactory? = null
@@ -24,6 +27,7 @@ class ServerBootstrapIntegrationTest {
 
         try {
             postgres.start()
+            applyPackagedSchema(postgres)
             val config = AppConfig.fromEnvironment(validEnvironment(postgres))
             vertx = Vertx.vertx()
             hibernateFactory = HibernateFactory.create(vertx, config)
@@ -63,6 +67,97 @@ class ServerBootstrapIntegrationTest {
                 }
             }
             if (postgres.isRunning) postgres.stop()
+        }
+    }
+
+    @Test
+    fun freshDatabaseFailsValidationWithOnlyMissingTableIdentifiers() {
+        withHibernateFactory { postgres, hibernateFactory ->
+            val mismatch = assertFailsWith<SchemaMismatchException> {
+                hibernateFactory.validateRequiredSchema().await().indefinitely()
+            }
+
+            assertEquals(
+                sortedSetOf(
+                    "table.external_identities",
+                    "table.note_activity_daily",
+                    "table.note_tags",
+                    "table.notes",
+                    "table.oauth_transactions",
+                    "table.password_credentials",
+                    "table.processed_operations",
+                    "table.refresh_sessions",
+                    "table.tags",
+                    "table.users",
+                ),
+                mismatch.missingIdentifiers,
+            )
+            assertFalse(mismatch.message.orEmpty().contains(postgres.jdbcUrl))
+            assertFalse(mismatch.message.orEmpty().contains(postgres.password))
+        }
+    }
+
+    @Test
+    fun missingCriticalColumnFailsValidationWithOnlyItsSchemaIdentifier() {
+        withHibernateFactory(
+            setupDatabase = { postgres ->
+                applyPackagedSchema(postgres)
+                executeSql(postgres, "ALTER TABLE users DROP COLUMN avatar_url")
+            },
+        ) { _, hibernateFactory ->
+            val mismatch = assertFailsWith<SchemaMismatchException> {
+                hibernateFactory.validateRequiredSchema().await().indefinitely()
+            }
+
+            assertEquals(
+                setOf("column.users.avatar_url"),
+                mismatch.missingIdentifiers,
+            )
+        }
+    }
+
+    private fun withHibernateFactory(
+        setupDatabase: (PostgreSQLContainer<Nothing>) -> Unit = {},
+        block: (PostgreSQLContainer<Nothing>, HibernateFactory) -> Unit,
+    ) {
+        val postgres = PostgreSQLContainer<Nothing>("postgres:17-alpine")
+        var vertx: Vertx? = null
+        var hibernateFactory: HibernateFactory? = null
+
+        try {
+            postgres.start()
+            setupDatabase(postgres)
+            val config = AppConfig.fromEnvironment(validEnvironment(postgres))
+            val startedVertx = Vertx.vertx()
+            vertx = startedVertx
+            val createdFactory = HibernateFactory.create(startedVertx, config)
+            hibernateFactory = createdFactory
+            block(postgres, createdFactory)
+        } finally {
+            runCatching { hibernateFactory?.close() }
+            runCatching {
+                vertx?.close()?.toCompletionStage()?.toCompletableFuture()?.get()
+            }
+            if (postgres.isRunning) postgres.stop()
+        }
+    }
+
+    private fun applyPackagedSchema(postgres: PostgreSQLContainer<Nothing>) {
+        val schema = checkNotNull(
+            ServerBootstrapIntegrationTest::class.java.getResource("/schema.sql"),
+        ) { "schema.sql is missing" }.readText()
+        executeSql(postgres, schema)
+    }
+
+    private fun executeSql(postgres: PostgreSQLContainer<Nothing>, sql: String) {
+        DriverManager.getConnection(
+            postgres.jdbcUrl,
+            postgres.username,
+            postgres.password,
+        ).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute(sql)
+            }
         }
     }
 

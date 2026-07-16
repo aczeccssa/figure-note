@@ -2,12 +2,44 @@ package com.lestere.figurenote.server.persistence
 
 import com.lestere.figurenote.server.config.AppConfig
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 
 class HibernateFactoryTest {
     @Test
-    fun settingsUsePostgresAndValidateWithoutGeneratingSchema() {
+    fun bootstrapFailureDestroysItsRegistry() {
+        val registry = Any()
+        val bootstrapFailure = IllegalStateException("bootstrap failed")
+        var destroyedRegistry: Any? = null
+
+        val thrown = assertFailsWith<IllegalStateException> {
+            BootstrapResource(registry) { destroyedRegistry = it }
+                .build<Nothing> { throw bootstrapFailure }
+        }
+
+        assertSame(bootstrapFailure, thrown)
+        assertSame(registry, destroyedRegistry)
+    }
+
+    @Test
+    fun registryCleanupFailureIsSuppressedOnBootstrapFailure() {
+        val bootstrapFailure = IllegalStateException("bootstrap failed")
+        val cleanupFailure = IllegalStateException("cleanup failed")
+
+        val thrown = assertFailsWith<IllegalStateException> {
+            BootstrapResource(Any()) { throw cleanupFailure }
+                .build<Nothing> { throw bootstrapFailure }
+        }
+
+        assertSame(bootstrapFailure, thrown)
+        assertContentEquals(arrayOf(cleanupFailure), thrown.suppressed)
+    }
+
+    @Test
+    fun settingsUsePostgresWithoutOrmSchemaGeneration() {
         val settings = HibernateFactory.settings(
             AppConfig.fromEnvironment(validEnvironment()),
         )
@@ -19,7 +51,6 @@ class HibernateFactoryTest {
                 "jakarta.persistence.jdbc.password",
                 "hibernate.dialect",
                 "hibernate.hbm2ddl.auto",
-                "jakarta.persistence.schema-generation.database.action",
             ),
             settings.propertyNames,
         )
@@ -33,11 +64,7 @@ class HibernateFactoryTest {
             "org.hibernate.dialect.PostgreSQLDialect",
             settings["hibernate.dialect"],
         )
-        assertEquals("validate", settings["hibernate.hbm2ddl.auto"])
-        assertEquals(
-            "none",
-            settings["jakarta.persistence.schema-generation.database.action"],
-        )
+        assertEquals("none", settings["hibernate.hbm2ddl.auto"])
         assertFalse(settings.toString().contains("database-secret"))
         assertFalse(settings.toString().contains("figure_note"))
     }

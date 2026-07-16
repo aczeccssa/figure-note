@@ -3,64 +3,72 @@ package com.lestere.figurenote.server
 import com.lestere.figurenote.server.config.AppConfig
 import com.lestere.figurenote.server.http.RouterFactory
 import com.lestere.figurenote.server.persistence.HibernateFactory
+import io.vertx.core.Context
+import io.vertx.core.Future
 import io.vertx.core.Vertx
 import io.vertx.core.http.HttpServer
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ExecutionException
 
 fun main() {
     val server = FigureNoteServer.start(AppConfig.fromEnvironment())
-    Runtime.getRuntime().addShutdownHook(
-        Thread(server::close, "figure-note-shutdown"),
-    )
+    try {
+        Runtime.getRuntime().addShutdownHook(
+            Thread(server::close, "figure-note-shutdown"),
+        )
+    } catch (failure: Throwable) {
+        try {
+            server.close()
+        } catch (cleanupFailure: Throwable) {
+            failure.addSuppressed(cleanupFailure)
+        }
+        throw failure
+    }
 }
 
 class FigureNoteServer private constructor(
     private val vertx: Vertx,
     private val httpServer: HttpServer,
     private val hibernateFactory: HibernateFactory,
-) {
-    private val closed = AtomicBoolean()
+) : AutoCloseable {
+    private val shutdown = ShutdownCoordinator(
+        listOf(
+            httpServer::close,
+            {
+                try {
+                    hibernateFactory.close()
+                    Future.succeededFuture()
+                } catch (failure: Throwable) {
+                    Future.failedFuture(failure)
+                }
+            },
+            vertx::close,
+        ),
+    )
 
     val actualPort: Int
         get() = httpServer.actualPort()
 
     suspend fun isReady(): Boolean = hibernateFactory.isReady()
 
-    fun close() {
-        if (!closed.compareAndSet(false, true)) return
+    fun closeAsync(): Future<Void> = shutdown.closeAsync()
 
-        var firstFailure: Throwable? = null
-        fun closeResource(block: () -> Unit) {
-            try {
-                block()
-            } catch (failure: Throwable) {
-                if (firstFailure == null) {
-                    firstFailure = failure
-                } else {
-                    firstFailure.addSuppressed(failure)
-                }
-            }
+    override fun close() {
+        check(!Context.isOnEventLoopThread()) {
+            "FigureNoteServer.close() cannot block an event-loop thread; use closeAsync()"
         }
-
-        closeResource {
-            httpServer.close().toCompletionStage().toCompletableFuture().get()
-        }
-        closeResource(hibernateFactory::close)
-        closeResource {
-            vertx.close().toCompletionStage().toCompletableFuture().get()
-        }
-        firstFailure?.let { throw it }
+        await(closeAsync())
     }
 
     companion object {
         fun start(config: AppConfig): FigureNoteServer {
+            check(!Context.isOnEventLoopThread()) {
+                "FigureNoteServer.start() cannot block an event-loop thread"
+            }
             val vertx = Vertx.vertx()
             val hibernateFactory = try {
                 HibernateFactory.create(vertx, config)
             } catch (failure: Throwable) {
-                runCatching {
-                    vertx.close().toCompletionStage().toCompletableFuture().get()
-                }
+                attachCleanupFailure(failure) { await(vertx.close()) }
                 throw failure
             }
             return start(config, vertx, hibernateFactory)
@@ -72,6 +80,7 @@ class FigureNoteServer private constructor(
             hibernateFactory: HibernateFactory,
         ): FigureNoteServer {
             try {
+                hibernateFactory.validateRequiredSchema().await().indefinitely()
                 val router = RouterFactory(
                     vertx = vertx,
                     allowedOrigins = config.allowedOrigins,
@@ -80,17 +89,30 @@ class FigureNoteServer private constructor(
                 val httpServer = vertx.createHttpServer()
                     .requestHandler(router)
                     .listen(config.httpPort, config.httpHost)
-                    .toCompletionStage()
-                    .toCompletableFuture()
-                    .get()
+                    .let(::await)
                 return FigureNoteServer(vertx, httpServer, hibernateFactory)
             } catch (failure: Throwable) {
-                runCatching { hibernateFactory.close() }
-                runCatching {
-                    vertx.close().toCompletionStage().toCompletableFuture().get()
-                }
+                attachCleanupFailure(failure, hibernateFactory::close)
+                attachCleanupFailure(failure) { await(vertx.close()) }
                 throw failure
             }
+        }
+
+        private fun attachCleanupFailure(
+            original: Throwable,
+            cleanup: () -> Unit,
+        ) {
+            try {
+                cleanup()
+            } catch (cleanupFailure: Throwable) {
+                original.addSuppressed(cleanupFailure)
+            }
+        }
+
+        private fun <T> await(future: Future<T>): T = try {
+            future.toCompletionStage().toCompletableFuture().get()
+        } catch (failure: ExecutionException) {
+            throw failure.cause ?: failure
         }
     }
 }

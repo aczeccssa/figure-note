@@ -128,6 +128,20 @@ class AppConfigTest {
     }
 
     @Test
+    fun configTreatsExplicitDefaultCorsPortsAsImplicit() {
+        val config = AppConfig.fromEnvironment(
+            validEnvironment() +
+                ("FIGURE_NOTE_ALLOWED_ORIGINS" to
+                    "https://notes.example.com:443,http://localhost:80"),
+        )
+
+        assertEquals(
+            setOf("https://notes.example.com", "http://localhost"),
+            config.allowedOrigins,
+        )
+    }
+
+    @Test
     fun configRejectsCorsOriginsWithNonOriginComponents() {
         listOf(
             "https://user@notes.example.com",
@@ -159,6 +173,41 @@ class AppConfigTest {
                     ("FIGURE_NOTE_ALLOWED_ORIGINS" to "https://notes.example.com:"),
             )
         }
+    }
+
+    @Test
+    fun configRejectsCredentialsAndOauthRedirectFragments() {
+        listOf(
+            "FIGURE_NOTE_PUBLIC_WEB_URL" to "https://writer:secret@notes.example.com",
+            "FIGURE_NOTE_GOOGLE_REDIRECT_URI" to
+                "https://writer:secret@api.example.com/v1/auth/google/callback",
+            "FIGURE_NOTE_GOOGLE_REDIRECT_URI" to
+                "https://api.example.com/v1/auth/google/callback#access-token",
+        ).forEach { override ->
+            assertFailsWith<IllegalArgumentException> {
+                AppConfig.fromEnvironment(validEnvironment() + override)
+            }
+        }
+    }
+
+    @Test
+    fun configToStringOmitsUrlQueriesAndFragments() {
+        val config = AppConfig.fromEnvironment(
+            validEnvironment() +
+                ("FIGURE_NOTE_PUBLIC_WEB_URL" to
+                    "https://notes.example.com/app?invite=public-secret#landing") +
+                ("FIGURE_NOTE_GOOGLE_REDIRECT_URI" to
+                    "https://api.example.com/v1/auth/google/callback?tenant=private-secret"),
+        )
+
+        val text = config.toString()
+
+        assertTrue(text.contains("https://notes.example.com/app"))
+        assertTrue(text.contains("https://api.example.com/v1/auth/google/callback"))
+        assertFalse(text.contains("public-secret"))
+        assertFalse(text.contains("private-secret"))
+        assertFalse(text.contains("invite="))
+        assertFalse(text.contains("tenant="))
     }
 
     @Test

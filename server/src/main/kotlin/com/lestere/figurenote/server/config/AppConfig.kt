@@ -26,8 +26,8 @@ data class AppConfig(
             "httpHost=$httpHost, " +
             "httpPort=$httpPort, " +
             "allowedOrigins=$allowedOrigins, " +
-            "publicWebUrl=$publicWebUrl, " +
-            "googleRedirectUri=$googleRedirectUri, " +
+            "publicWebUrl=${safeUrlForLog(publicWebUrl)}, " +
+            "googleRedirectUri=${safeUrlForLog(googleRedirectUri)}, " +
             "accessTokenMinutes=$accessTokenMinutes, " +
             "refreshTokenDays=$refreshTokenDays" +
             ")"
@@ -84,7 +84,11 @@ data class AppConfig(
             val googleRedirectUri = environment.getValue("FIGURE_NOTE_GOOGLE_REDIRECT_URI")
             normalizeDatabaseUrl(databaseUrl)
             requireHttpUrl(publicWebUrl, "FIGURE_NOTE_PUBLIC_WEB_URL")
-            requireHttpUrl(googleRedirectUri, "FIGURE_NOTE_GOOGLE_REDIRECT_URI")
+            requireHttpUrl(
+                googleRedirectUri,
+                "FIGURE_NOTE_GOOGLE_REDIRECT_URI",
+                allowFragment = false,
+            )
 
             return AppConfig(
                 httpHost = httpHost,
@@ -170,18 +174,49 @@ data class AppConfig(
                 append(scheme)
                 append("://")
                 append(host)
-                if (uri.port != -1) append(":${uri.port}")
+                val isDefaultPort =
+                    (scheme == "http" && uri.port == 80) ||
+                        (scheme == "https" && uri.port == 443)
+                if (uri.port != -1 && !isDefaultPort) append(":${uri.port}")
             }
         }
 
-        private fun requireHttpUrl(value: String, key: String) {
+        private fun requireHttpUrl(
+            value: String,
+            key: String,
+            allowFragment: Boolean = true,
+        ) {
             val uri = runCatching { URI(value) }.getOrNull()
             require(
                 uri?.scheme?.lowercase() in setOf("http", "https") &&
                     !uri?.host.isNullOrBlank() &&
-                    hasValidPort(uri),
+                    hasValidPort(uri) &&
+                    uri.userInfo == null &&
+                    (allowFragment || uri.rawFragment == null),
             ) {
                 "$key must contain absolute HTTP URLs"
+            }
+        }
+
+        private fun safeUrlForLog(value: String): String {
+            val uri = runCatching { URI(value) }.getOrNull() ?: return "<invalid>"
+            val scheme = uri.scheme?.lowercase() ?: return "<invalid>"
+            val host = uri.host?.lowercase()?.let { canonicalHost ->
+                if (':' in canonicalHost && !canonicalHost.startsWith('[')) {
+                    "[$canonicalHost]"
+                } else {
+                    canonicalHost
+                }
+            } ?: return "<invalid>"
+            val isDefaultPort =
+                (scheme == "http" && uri.port == 80) ||
+                    (scheme == "https" && uri.port == 443)
+            return buildString {
+                append(scheme)
+                append("://")
+                append(host)
+                if (uri.port != -1 && !isDefaultPort) append(":${uri.port}")
+                append(uri.rawPath.orEmpty())
             }
         }
 
