@@ -199,7 +199,7 @@ class SchemaIntegrationTest {
                     assertTrue(result.next())
                     assertEquals("PRIVATE", result.getString("visibility"))
                     assertEquals("a".repeat(64), result.getString("content_fingerprint"))
-                    assertEquals(0, result.getLong("revision"))
+                    assertEquals(0L, result.getLong("revision"))
                     val firstVersion = result.getLong("sync_version")
                     assertTrue(firstVersion > 0)
                     assertTrue(result.next())
