@@ -1,0 +1,105 @@
+package com.lestere.figurenote.server.config
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class AppConfigTest {
+    @Test
+    fun configRequiresDatabaseJwtAndPublicOrigins() {
+        val error = assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(emptyMap())
+        }
+
+        assertTrue(error.message.orEmpty().contains("FIGURE_NOTE_DATABASE_URL"))
+        assertTrue(error.message.orEmpty().contains("FIGURE_NOTE_JWT_PRIVATE_KEY"))
+        assertTrue(error.message.orEmpty().contains("FIGURE_NOTE_ALLOWED_ORIGINS"))
+    }
+
+    @Test
+    fun configParsesDefaultsAndCommaSeparatedOrigins() {
+        val config = AppConfig.fromEnvironment(validEnvironment())
+
+        assertEquals(8080, config.httpPort)
+        assertEquals("0.0.0.0", config.httpHost)
+        assertEquals(
+            setOf("https://notes.example.com", "http://localhost:8081"),
+            config.allowedOrigins,
+        )
+        assertEquals(15, config.accessTokenMinutes)
+        assertEquals(30, config.refreshTokenDays)
+    }
+
+    @Test
+    fun configRejectsInvalidNumbersAndNonHttpOrigins() {
+        assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(
+                validEnvironment() + ("FIGURE_NOTE_HTTP_PORT" to "70000"),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(
+                validEnvironment() + ("FIGURE_NOTE_HTTP_PORT" to "not-a-port"),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(
+                validEnvironment() + ("FIGURE_NOTE_ALLOWED_ORIGINS" to "file:///tmp/note"),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(
+                validEnvironment() + ("FIGURE_NOTE_PUBLIC_WEB_URL" to "file:///tmp/note"),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(
+                validEnvironment() + ("FIGURE_NOTE_GOOGLE_REDIRECT_URI" to "mailto:user@example.com"),
+            )
+        }
+    }
+
+    @Test
+    fun configRejectsBlankHostAndInvalidTokenDurations() {
+        listOf(
+            "FIGURE_NOTE_HTTP_HOST" to "   ",
+            "FIGURE_NOTE_ACCESS_TOKEN_MINUTES" to "0",
+            "FIGURE_NOTE_ACCESS_TOKEN_MINUTES" to "not-a-duration",
+            "FIGURE_NOTE_REFRESH_TOKEN_DAYS" to "-1",
+            "FIGURE_NOTE_REFRESH_TOKEN_DAYS" to "not-a-duration",
+        ).forEach { override ->
+            assertFailsWith<IllegalArgumentException> {
+                AppConfig.fromEnvironment(validEnvironment() + override)
+            }
+        }
+    }
+
+    @Test
+    fun configNormalizesJdbcPostgresUrlWithoutExposingSecrets() {
+        val config = AppConfig.fromEnvironment(
+            validEnvironment() +
+                ("FIGURE_NOTE_DATABASE_URL" to "jdbc:postgresql://localhost:5432/figure_note"),
+        )
+
+        assertEquals("postgresql://localhost:5432/figure_note", config.hibernateDatabaseUrl)
+        assertFalse(config.toString().contains("secret"))
+        assertFalse(config.toString().contains("private-key"))
+        assertFalse(config.toString().contains("google-client-secret"))
+    }
+
+    private fun validEnvironment() = mapOf(
+        "FIGURE_NOTE_DATABASE_URL" to "postgresql://localhost:5432/figure_note",
+        "FIGURE_NOTE_DATABASE_USER" to "figure_note",
+        "FIGURE_NOTE_DATABASE_PASSWORD" to "secret",
+        "FIGURE_NOTE_JWT_PRIVATE_KEY" to "private-key",
+        "FIGURE_NOTE_JWT_PUBLIC_KEY" to "public-key",
+        "FIGURE_NOTE_ALLOWED_ORIGINS" to
+            "https://notes.example.com, http://localhost:8081,https://notes.example.com",
+        "FIGURE_NOTE_PUBLIC_WEB_URL" to "https://notes.example.com",
+        "FIGURE_NOTE_GOOGLE_CLIENT_ID" to "google-client-id",
+        "FIGURE_NOTE_GOOGLE_CLIENT_SECRET" to "google-client-secret",
+        "FIGURE_NOTE_GOOGLE_REDIRECT_URI" to "https://api.example.com/v1/auth/google/callback",
+    )
+}
