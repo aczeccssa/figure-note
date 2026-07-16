@@ -15,6 +15,8 @@ data class AppConfig(
     val googleClientId: String,
     val googleClientSecret: String,
     val googleRedirectUri: String,
+    val cursorHmacSecret: String,
+    val oauthReturnUris: Set<String>,
     val accessTokenMinutes: Int,
     val refreshTokenDays: Int,
 ) {
@@ -45,6 +47,7 @@ data class AppConfig(
                 "FIGURE_NOTE_GOOGLE_CLIENT_ID",
                 "FIGURE_NOTE_GOOGLE_CLIENT_SECRET",
                 "FIGURE_NOTE_GOOGLE_REDIRECT_URI",
+                "FIGURE_NOTE_CURSOR_HMAC_SECRET",
             )
             val missingKeys = requiredKeys.filter { environment[it].isNullOrBlank() }
             require(missingKeys.isEmpty()) {
@@ -82,6 +85,7 @@ data class AppConfig(
             val databaseUrl = environment.getValue("FIGURE_NOTE_DATABASE_URL")
             val publicWebUrl = environment.getValue("FIGURE_NOTE_PUBLIC_WEB_URL")
             val googleRedirectUri = environment.getValue("FIGURE_NOTE_GOOGLE_REDIRECT_URI")
+            val cursorHmacSecret = environment.getValue("FIGURE_NOTE_CURSOR_HMAC_SECRET").trim()
             normalizeDatabaseUrl(databaseUrl)
             requireHttpUrl(publicWebUrl, "FIGURE_NOTE_PUBLIC_WEB_URL")
             requireHttpUrl(
@@ -89,6 +93,26 @@ data class AppConfig(
                 "FIGURE_NOTE_GOOGLE_REDIRECT_URI",
                 allowFragment = false,
             )
+            require(cursorHmacSecret.encodeToByteArray().size >= 32) {
+                "FIGURE_NOTE_CURSOR_HMAC_SECRET must contain at least 32 UTF-8 bytes"
+            }
+            val configuredReturnUris = environment["FIGURE_NOTE_OAUTH_RETURN_URIS"]
+                ?.split(',')
+                ?.map(String::trim)
+                ?.also { values ->
+                    require(values.all(String::isNotEmpty)) {
+                        "FIGURE_NOTE_OAUTH_RETURN_URIS must not contain blank URIs"
+                    }
+                }
+                .orEmpty()
+            configuredReturnUris.forEach { uri ->
+                requireReturnUri(uri, "FIGURE_NOTE_OAUTH_RETURN_URIS")
+            }
+            val oauthReturnUris = buildSet {
+                addAll(origins)
+                add(httpOrigin(publicWebUrl))
+                addAll(configuredReturnUris)
+            }
 
             return AppConfig(
                 httpHost = httpHost,
@@ -103,6 +127,8 @@ data class AppConfig(
                 googleClientId = environment.getValue("FIGURE_NOTE_GOOGLE_CLIENT_ID"),
                 googleClientSecret = environment.getValue("FIGURE_NOTE_GOOGLE_CLIENT_SECRET"),
                 googleRedirectUri = googleRedirectUri,
+                cursorHmacSecret = cursorHmacSecret,
+                oauthReturnUris = oauthReturnUris,
                 accessTokenMinutes = accessTokenMinutes,
                 refreshTokenDays = refreshTokenDays,
             )
@@ -195,6 +221,42 @@ data class AppConfig(
                     (allowFragment || uri.rawFragment == null),
             ) {
                 "$key must contain absolute HTTP URLs"
+            }
+        }
+
+        private fun requireReturnUri(value: String, key: String) {
+            val uri = runCatching { URI(value) }.getOrNull()
+            val scheme = uri?.scheme?.lowercase()
+            val isHttp = scheme in setOf("http", "https")
+            require(
+                uri?.isAbsolute == true &&
+                    !scheme.isNullOrBlank() &&
+                    uri.userInfo == null &&
+                    uri.rawFragment == null &&
+                    (!isHttp || (!uri.host.isNullOrBlank() && hasValidPort(uri))),
+            ) {
+                "$key must contain absolute return URIs without credentials or fragments"
+            }
+        }
+
+        private fun httpOrigin(value: String): String {
+            val uri = URI(value)
+            val host = uri.host.lowercase().let { canonicalHost ->
+                if (':' in canonicalHost && !canonicalHost.startsWith('[')) {
+                    "[$canonicalHost]"
+                } else {
+                    canonicalHost
+                }
+            }
+            val scheme = uri.scheme.lowercase()
+            val isDefaultPort =
+                (scheme == "http" && uri.port == 80) ||
+                    (scheme == "https" && uri.port == 443)
+            return buildString {
+                append(scheme)
+                append("://")
+                append(host)
+                if (uri.port != -1 && !isDefaultPort) append(":${uri.port}")
             }
         }
 

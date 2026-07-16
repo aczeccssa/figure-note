@@ -1,0 +1,25 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: figure_note
+      POSTGRES_USER: ${FIGURE_NOTE_DATABASE_USER:-figure_note}
+      POSTGRES_PASSWORD: ${FIGURE_NOTE_DATABASE_PASSWORD:-change-me-local-database-password}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - figure-note-postgres-data:/var/lib/postgresql/data
+      - ./server/src/main/resources/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  figure-note-postgres-data:
+    name: figure-note-postgres-data

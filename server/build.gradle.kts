@@ -27,6 +27,7 @@ dependencies {
     implementation(libs.vertx.lang.kotlin.coroutines)
     implementation(libs.vertx.pg.client)
     implementation(libs.vertx.web)
+    implementation(libs.vertx.web.client)
 
     testImplementation(libs.kotlin.testJunit)
     testImplementation(libs.postgresql.jdbc)

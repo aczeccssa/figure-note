@@ -81,5 +81,6 @@ class HibernateFactoryTest {
         "FIGURE_NOTE_GOOGLE_CLIENT_SECRET" to "google-client-secret",
         "FIGURE_NOTE_GOOGLE_REDIRECT_URI" to
             "https://api.example.com/v1/auth/google/callback",
+        "FIGURE_NOTE_CURSOR_HMAC_SECRET" to "0123456789abcdef0123456789abcdef",
     )
 }

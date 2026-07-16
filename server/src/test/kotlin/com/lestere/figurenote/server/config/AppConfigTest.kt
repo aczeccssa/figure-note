@@ -16,6 +16,7 @@ class AppConfigTest {
         assertTrue(error.message.orEmpty().contains("FIGURE_NOTE_DATABASE_URL"))
         assertTrue(error.message.orEmpty().contains("FIGURE_NOTE_JWT_PRIVATE_KEY"))
         assertTrue(error.message.orEmpty().contains("FIGURE_NOTE_ALLOWED_ORIGINS"))
+        assertTrue(error.message.orEmpty().contains("FIGURE_NOTE_CURSOR_HMAC_SECRET"))
     }
 
     @Test
@@ -74,6 +75,52 @@ class AppConfigTest {
                 AppConfig.fromEnvironment(validEnvironment() + override)
             }
         }
+    }
+
+    @Test
+    fun configRequiresAHighEntropyCursorSecret() {
+        val config = AppConfig.fromEnvironment(validEnvironment())
+
+        assertEquals("0123456789abcdef0123456789abcdef", config.cursorHmacSecret)
+        assertFalse(config.toString().contains(config.cursorHmacSecret))
+
+        listOf("", "too-short", "密钥太短").forEach { invalidSecret ->
+            assertFailsWith<IllegalArgumentException> {
+                AppConfig.fromEnvironment(
+                    validEnvironment() + ("FIGURE_NOTE_CURSOR_HMAC_SECRET" to invalidSecret),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun configAllowsExplicitNativeOauthReturnUrisAlongsideWebOrigins() {
+        val config = AppConfig.fromEnvironment(
+            validEnvironment() +
+                ("FIGURE_NOTE_PUBLIC_WEB_URL" to "https://app.figure.note/editor") +
+                ("FIGURE_NOTE_OAUTH_RETURN_URIS" to
+                    "figurenote://auth, https://desktop.figure.note/oauth/complete"),
+        )
+
+        assertEquals(
+            setOf(
+                "https://notes.example.com",
+                "http://localhost:8081",
+                "https://app.figure.note",
+                "figurenote://auth",
+                "https://desktop.figure.note/oauth/complete",
+            ),
+            config.oauthReturnUris,
+        )
+
+        listOf("relative/path", "figurenote://user:secret@auth", "figurenote://auth#token")
+            .forEach { invalidUri ->
+                assertFailsWith<IllegalArgumentException> {
+                    AppConfig.fromEnvironment(
+                        validEnvironment() + ("FIGURE_NOTE_OAUTH_RETURN_URIS" to invalidUri),
+                    )
+                }
+            }
     }
 
     @Test
@@ -240,5 +287,6 @@ class AppConfigTest {
         "FIGURE_NOTE_GOOGLE_CLIENT_ID" to "google-client-id",
         "FIGURE_NOTE_GOOGLE_CLIENT_SECRET" to "google-client-secret",
         "FIGURE_NOTE_GOOGLE_REDIRECT_URI" to "https://api.example.com/v1/auth/google/callback",
+        "FIGURE_NOTE_CURSOR_HMAC_SECRET" to "0123456789abcdef0123456789abcdef",
     )
 }

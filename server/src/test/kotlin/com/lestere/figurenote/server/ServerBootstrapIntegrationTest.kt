@@ -11,6 +11,8 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.sql.DriverManager
+import java.security.KeyPairGenerator
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -165,13 +167,27 @@ class ServerBootstrapIntegrationTest {
         "FIGURE_NOTE_DATABASE_URL" to postgres.jdbcUrl,
         "FIGURE_NOTE_DATABASE_USER" to postgres.username,
         "FIGURE_NOTE_DATABASE_PASSWORD" to postgres.password,
-        "FIGURE_NOTE_JWT_PRIVATE_KEY" to "private-key",
-        "FIGURE_NOTE_JWT_PUBLIC_KEY" to "public-key",
+        "FIGURE_NOTE_JWT_PRIVATE_KEY" to testPrivateKey,
+        "FIGURE_NOTE_JWT_PUBLIC_KEY" to testPublicKey,
         "FIGURE_NOTE_ALLOWED_ORIGINS" to "https://notes.example.com",
         "FIGURE_NOTE_PUBLIC_WEB_URL" to "https://notes.example.com",
         "FIGURE_NOTE_GOOGLE_CLIENT_ID" to "google-client-id",
         "FIGURE_NOTE_GOOGLE_CLIENT_SECRET" to "google-client-secret",
         "FIGURE_NOTE_GOOGLE_REDIRECT_URI" to
             "https://api.example.com/v1/auth/google/callback",
+        "FIGURE_NOTE_CURSOR_HMAC_SECRET" to "0123456789abcdef0123456789abcdef",
     )
+
+    private companion object {
+        val keyPair = KeyPairGenerator.getInstance("RSA")
+            .apply { initialize(2048) }
+            .generateKeyPair()
+        val testPrivateKey = pem("PRIVATE KEY", keyPair.private.encoded)
+        val testPublicKey = pem("PUBLIC KEY", keyPair.public.encoded)
+
+        fun pem(label: String, bytes: ByteArray): String {
+            val body = Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(bytes)
+            return "-----BEGIN $label-----\n$body\n-----END $label-----"
+        }
+    }
 }

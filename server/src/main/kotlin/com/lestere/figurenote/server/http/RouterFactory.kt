@@ -101,6 +101,7 @@ class RouterFactory(
             ),
         )
         .exposedHeader(RequestIdHandler.HEADER)
+        .allowCredentials(true)
 
     private fun RoutingContext.respondJson(status: Int, body: String) {
         if (response().ended() || response().closed()) return

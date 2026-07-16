@@ -2,6 +2,7 @@ package com.lestere.figurenote.server.http
 
 import com.lestere.figurenote.contract.common.ApiErrorDto
 import com.lestere.figurenote.contract.common.ContractJson
+import com.lestere.figurenote.server.auth.AuthRoutes
 import io.vertx.core.Vertx
 import io.vertx.core.http.HttpHeaders
 import io.vertx.core.http.HttpMethod
@@ -267,6 +268,10 @@ class RouterFactoryTest {
             "https://notes.example.com",
             allowed.headers().firstValue("access-control-allow-origin").get(),
         )
+        assertEquals(
+            "true",
+            allowed.headers().firstValue("access-control-allow-credentials").get(),
+        )
         assertEquals(403, denied.statusCode())
         assertFalse(denied.headers().firstValue("access-control-allow-origin").isPresent)
         assertEquals("FORBIDDEN", denied.apiError().code)
@@ -281,7 +286,8 @@ class RouterFactoryTest {
             method = HttpMethod.OPTIONS,
             origin = "https://notes.example.com",
             accessControlRequestMethod = "GET",
-            accessControlRequestHeaders = "Authorization, Content-Type, X-Request-Id",
+            accessControlRequestHeaders =
+                "Authorization, Content-Type, X-Request-Id",
         )
 
         assertEquals(204, response.statusCode())
@@ -289,6 +295,10 @@ class RouterFactoryTest {
         assertEquals(
             "https://notes.example.com",
             response.headers().firstValue("access-control-allow-origin").get(),
+        )
+        assertEquals(
+            "true",
+            response.headers().firstValue("access-control-allow-credentials").get(),
         )
         val methods = response.headers().firstValue("access-control-allow-methods").get()
             .split(',')
@@ -300,8 +310,33 @@ class RouterFactoryTest {
             .toSet()
         assertTrue("GET" in methods)
         assertTrue("POST" in methods)
-        assertEquals(setOf("authorization", "content-type", "x-request-id"), headers)
+        assertEquals(
+            setOf(
+                "authorization",
+                "content-type",
+                "x-request-id",
+            ),
+            headers,
+        )
         UUID.fromString(response.requestId())
+    }
+
+    @Test
+    fun corsDoesNotAuthorizeNativeClientModeHeaderForBrowsers() {
+        val response = send(
+            path = "/health/live",
+            method = HttpMethod.OPTIONS,
+            origin = "https://notes.example.com",
+            accessControlRequestMethod = "GET",
+            accessControlRequestHeaders = AuthRoutes.CLIENT_MODE_HEADER,
+        )
+
+        assertEquals(204, response.statusCode())
+        val allowedHeaders = response.headers()
+            .firstValue("access-control-allow-headers")
+            .orElse("")
+            .lowercase()
+        assertFalse(AuthRoutes.CLIENT_MODE_HEADER.lowercase() in allowedHeaders)
     }
 
     @Test

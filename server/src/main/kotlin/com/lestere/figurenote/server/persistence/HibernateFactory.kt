@@ -1,6 +1,7 @@
 package com.lestere.figurenote.server.persistence
 
 import com.lestere.figurenote.server.config.AppConfig
+import com.lestere.figurenote.server.notes.NotesMappings
 import io.smallrye.mutiny.Uni
 import io.vertx.core.Future
 import io.vertx.core.Vertx
@@ -48,6 +49,7 @@ class HibernateFactory private constructor(
             val settings = settings(config)
             val configuration = Configuration()
             settings.asMap().forEach(configuration::setProperty)
+            NotesMappings.annotatedClasses.forEach(configuration::addAnnotatedClass)
             val registry = ReactiveServiceRegistryBuilder()
                 .applySettings(configuration.properties)
                 .addService(VertxInstance::class.java, VertxInstance { vertx })

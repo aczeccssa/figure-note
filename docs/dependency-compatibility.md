@@ -17,10 +17,37 @@ Evidence was captured on 2026-07-16 (Asia/Shanghai). Upstream declarations below
 | Build-script configuration | `./gradlew :shared:tasks --offline` | `BUILD SUCCESSFUL in 1s`; the KMP, KSP, Room 3, JVM 21, and source-set DSL evaluates, and Android, JVM, iOS, and Wasm tasks remain registered. |
 | Hardened Wasm graph | `./gradlew :shared:dependencies --configuration wasmJsCompileClasspath --offline` | `BUILD SUCCESSFUL in 8s`; the locked Wasm compile classpath resolved from cache, including Wasm variants for the required common libraries and the browser Ktor engine. This proves resolution, not Kotlin compilation. |
 | Room exclusion from Wasm | `./gradlew :shared:dependencyInsight --dependency androidx.room3 --configuration wasmJsCompileClasspath --offline` | `BUILD SUCCESSFUL in 1s` with `No dependencies matching given input were found in configuration ':shared:wasmJsCompileClasspath'`. |
+| Final shared production compile | `./gradlew :shared:compileAndroidMain :shared:compileKotlinIosSimulatorArm64 :shared:compileKotlinWasmJs` | `BUILD SUCCESSFUL in 11s`; real Backdrop, Cloudy, Calendar HeatMap, ComposeCharts, Markdown, Coil, Paging, Store, Settings, and platform-capability usages compiled for Android, iOS Simulator Arm64, and Wasm. The JVM gate also passed separately. |
+| Final shared JVM tests | `./gradlew :shared:jvmTest --tests '*ApiClientTest' --tests '*NoteTest' --tests '*InMemoryLocalDatabaseTest' --tests '*CapabilityContractTest' --tests '*SyncEngineTest' --rerun-tasks` | `BUILD SUCCESSFUL in 17s`; Ktor MockEngine, single-flight refresh, local atomic writes/coalescing, conflict copies, synchronization, digest, and capability contracts passed. |
+| Persistent local database | `./gradlew :shared:jvmTest --tests '*RoomLocalDatabaseTest' --tests '*NoteRepositoryTagTest' --tests '*SyncEngineTest' --rerun-tasks` | `BUILD SUCCESSFUL`; Room3 + Bundled SQLite persisted notes/outbox across reopen, explicit tag names produced stable owner-scoped tags, and dependent operations consumed acknowledged revisions. |
+| Final Android application | `./gradlew :androidApp:assembleDebug` | `BUILD SUCCESSFUL in 57s`; API 37.0 was installed automatically because the locked Backdrop/Cloudy/Markdown/AndroidX artifacts require it. Output: `androidApp/build/outputs/apk/debug/androidApp-debug.apk`. |
+| Final Desktop/Web/iOS artifacts | `./gradlew :desktopApp:compileKotlin :webApp:wasmJsBrowserProductionWebpack :shared:linkDebugFrameworkIosSimulatorArm64` | `BUILD SUCCESSFUL in 4m 5s`; Desktop compiled, Webpack emitted the optimized Wasm application, and the iOS Simulator framework linked. Webpack reported size recommendations only, not build failures. |
 
-The metadata column is an upstream declaration, not verification. The “Actual Gradle result” column records only observed Gradle evidence. The current locked client targets were not compiled: both hardened compile gates stopped during dependency resolution. “Same locked shared-gate result” below means configuration and cached Wasm graph resolution were observed, but Android, JVM, iOS, and Wasm Kotlin compilation was not. Every fallback is explicitly planned work rather than an implemented capability.
+The metadata column is an upstream declaration, not verification. Earlier dependency-resolution failures remain recorded as historical evidence. The final gates above are authoritative: all four shared targets compiled with real production usages, Android produced an APK, Desktop compiled, Web produced an optimized bundle, and iOS linked a simulator framework. The final combined matrix (`shared:jvmTest`, API-contract JVM tests plus Wasm/iOS test compilation, Android APK, Desktop compilation, optimized Web bundle, and iOS framework link) completed successfully on 2026-07-16. Fallbacks remain part of the capability contract for runtime limitations and reduced-motion mode.
 
-## Locked production libraries
+## Production usage evidence
+
+| Library/capability | Production integration |
+| --- | --- |
+| AndroidLiquidGlass / Backdrop | `core/design/LiquidGlassHost.kt` owns one top-level backdrop layer; `GlassRenderer` disables live refraction for Wasm or fallback mode. List rows never create recursive backdrops. |
+| Cloudy | `feature/auth/AuthScreen.kt` uses a single static blurred accent layer; `BlurRenderer` exposes the non-blurred fallback contract. |
+| Kizitonwose Calendar | `feature/activity/ActivityScreen.kt` renders the annual contribution view with `HeatMapCalendar` and `rememberHeatMapCalendarState`. |
+| ComposeCharts | `feature/activity/ActivityScreen.kt` renders the clamped 30-day series with `LineChart` and retains textual totals. |
+| Compose Icons | `core/design/AppIcon.kt` maps all navigation/actions to one Tabler family. |
+| Markdown renderer + code | `feature/editor/MarkdownPreview.kt` renders shared Markdown; `MarkdownSourceEditor.kt` preserves the raw source while applying visual syntax spans. |
+| Coil | `feature/profile/ProfileScreen.kt` loads remote avatars with `AsyncImage`; null/error states keep a deterministic initials fallback. |
+| Ktor + serialization | `core/network/ApiClient.kt` installs content negotiation with canonical `ContractJson`; `ApiClientTest` verifies JSON and bearer headers using MockEngine. |
+| Okio | `core/platform/ContentDigest.kt` generates deterministic SHA-256 fingerprints. |
+| Paging | `core/data/LibraryAdapters.kt` supplies a cursor-backed `PagingSource`; `PagedCollection` is the immutable window fallback. |
+| Store 5 | `core/data/LibraryAdapters.kt` creates Store fetchers behind the repository adapter. |
+| Room 3 | `src/roomMain/.../FigureRoomDatabase.kt` and `RoomLocalDatabase.kt` provide the native source of truth; Bundled SQLite builders are actualized for Android/JVM/iOS and persistence across reopen is tested on JVM. |
+| Wasm storage fallback | `WasmLocalDatabase` implements the same common PI with one browser-native localStorage snapshot per transaction; browser types remain contained in `wasmJsMain`. |
+| Voyager | `App.kt`, `AuthScreen.kt`, and `WorkspaceScreen.kt` use a shared Navigator and transition host. |
+| Multiplatform Settings | `AppPreferences.kt` owns non-sensitive UI preferences; secure tokens use a separate capability and Wasm relies on HttpOnly cookies. |
+
+## Initial dependency-lock record
+
+The table below preserves the decisions and evidence captured when dependencies were first locked, before feature integration. Its “Actual Gradle result” and “Fallback or gate” columns are intentionally historical; current production usage and final compile/test evidence are documented in the two sections above.
 
 | Capability | Exact coordinate | Version | Intended production responsibility | Declared Figure Note targets | Actual Gradle result | Fallback or gate |
 | --- | --- | --- | --- | --- | --- | --- |
