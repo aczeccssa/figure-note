@@ -81,24 +81,25 @@ class SchemaIntegrationTest {
             )
 
             listOf(
-                Triple("short-handle@example.com", "ab", "Valid Name"),
-                Triple("leading-hyphen@example.com", "-invalid", "Valid Name"),
-                Triple("trailing-hyphen@example.com", "invalid-", "Valid Name"),
-                Triple("underscore-handle@example.com", "invalid_name", "Valid Name"),
-                Triple("uppercase-handle@example.com", "Invalid", "Valid Name"),
-                Triple("empty-display@example.com", "empty-display", ""),
-            ).forEach { (email, handle, displayName) ->
-                assertSqlState("23514") {
+                Triple("short-handle@example.com", "ab", "Valid Name") to "users_handle_format",
+                Triple("leading-hyphen@example.com", "-invalid", "Valid Name") to "users_handle_format",
+                Triple("trailing-hyphen@example.com", "invalid-", "Valid Name") to "users_handle_format",
+                Triple("underscore-handle@example.com", "invalid_name", "Valid Name") to "users_handle_format",
+                Triple("uppercase-handle@example.com", "Invalid", "Valid Name") to "users_handle_format",
+                Triple("empty-display@example.com", "empty-display", "") to "users_display_name_length",
+            ).forEach { (values, constraint) ->
+                val (email, handle, displayName) = values
+                assertSqlViolation("23514", constraint) {
                     insertUser(connection, email, handle, displayName)
                 }
                 connection.rollback()
             }
 
-            assertSqlState("22001") {
+            assertSqlViolation("22001", null) {
                 insertUser(connection, "long-handle@example.com", "a".repeat(31))
             }
             connection.rollback()
-            assertSqlState("22001") {
+            assertSqlViolation("22001", null) {
                 insertUser(
                     connection,
                     "long-display@example.com",
@@ -234,19 +235,20 @@ class SchemaIntegrationTest {
             connection.commit()
 
             listOf(
-                Triple(-1L, 1L, "a".repeat(64)),
-                Triple(0L, 0L, "a".repeat(64)),
-                Triple(0L, 1L, "a".repeat(63)),
-                Triple(0L, 1L, "A".repeat(64)),
-                Triple(0L, 1L, "g".repeat(64)),
-            ).forEach { (revision, syncVersion, fingerprint) ->
-                assertSqlState("23514") {
+                Triple(-1L, 1L, "a".repeat(64)) to "notes_revision_non_negative",
+                Triple(0L, 0L, "a".repeat(64)) to "notes_sync_version_positive",
+                Triple(0L, 1L, "a".repeat(63)) to "notes_content_fingerprint_format",
+                Triple(0L, 1L, "A".repeat(64)) to "notes_content_fingerprint_format",
+                Triple(0L, 1L, "g".repeat(64)) to "notes_content_fingerprint_format",
+            ).forEach { (values, constraint) ->
+                val (revision, syncVersion, fingerprint) = values
+                assertSqlViolation("23514", constraint) {
                     insertVersionedNote(connection, ownerId, revision, syncVersion, fingerprint)
                 }
                 connection.rollback()
             }
 
-            assertSqlState("22001") {
+            assertSqlViolation("22001", null) {
                 insertVersionedNote(connection, ownerId, 0, 1, "a".repeat(65))
             }
             connection.rollback()
@@ -258,19 +260,19 @@ class SchemaIntegrationTest {
         connection().use { connection ->
             val ownerId = insertUser(connection, "limits@example.com", "limits-writer")
 
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23514", "users_email_canonical") {
                 insertUser(connection, "LIMITS@example.com", "another-writer")
             }
             connection.rollback()
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23514", "users_handle_format") {
                 insertUser(connection, "other@example.com", "LIMITS-WRITER")
             }
             connection.rollback()
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23514", "users_handle_format") {
                 insertUser(connection, "short@example.com", "ab")
             }
             connection.rollback()
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("22001", null) {
                 connection.prepareStatement(
                     """
                     INSERT INTO users (id, email, handle, display_name, avatar_url)
@@ -290,19 +292,19 @@ class SchemaIntegrationTest {
                 title = "x".repeat(160),
                 markdown = "x".repeat(524_288),
             )
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("22001", null) {
                 insertNote(connection, ownerId, title = "x".repeat(161))
             }
             connection.rollback()
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23514", "notes_markdown_size") {
                 insertNote(connection, ownerId, markdown = "x".repeat(524_289))
             }
             connection.rollback()
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23514", "notes_content_fingerprint_format") {
                 insertNote(connection, ownerId, contentFingerprint = "A".repeat(64))
             }
             connection.rollback()
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23514", "notes_publication_time") {
                 connection.prepareStatement(
                     """
                     INSERT INTO notes (
@@ -320,6 +322,25 @@ class SchemaIntegrationTest {
     }
 
     @Test
+    fun markdownLimitCountsUtf8Bytes() {
+        connection().use { connection ->
+            val ownerId = insertUser(connection, "utf8-limit@example.com", "utf8-limit")
+            val twoByteUnit = "\u00e9"
+            val atLimit = twoByteUnit.repeat(262_144)
+            val overLimit = twoByteUnit.repeat(262_145)
+
+            assertEquals(524_288, atLimit.toByteArray(Charsets.UTF_8).size)
+            assertEquals(524_290, overLimit.toByteArray(Charsets.UTF_8).size)
+            insertNote(connection, ownerId, markdown = atLimit)
+
+            assertSqlViolation("23514", "notes_markdown_size") {
+                insertNote(connection, ownerId, markdown = overLimit)
+            }
+            connection.rollback()
+        }
+    }
+
+    @Test
     fun tagsAreOwnerScopedAndNoteTagRelationshipsCannotCrossOwners() {
         connection().use { connection ->
             val firstOwner = insertUser(connection, "first-owner@example.com", "first-owner")
@@ -328,19 +349,17 @@ class SchemaIntegrationTest {
             val firstTagId = insertTag(connection, firstOwner, "Kotlin", "kotlin")
             val secondTagId = insertTag(connection, secondOwner, "Kotlin", "kotlin")
 
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23505", "tags_owner_normalized_name_unique") {
                 insertTag(connection, firstOwner, "KOTLIN", "kotlin")
             }
             connection.rollback()
 
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23503", "note_tags_tag_id_owner_id_fkey") {
                 insertNoteTag(connection, firstOwner, noteId, secondTagId)
-            }.also { error ->
-                assertEquals("23503", error.sqlState)
             }
             connection.rollback()
 
-            assertSqlState("23503") {
+            assertSqlViolation("23503", "note_tags_note_id_owner_id_fkey") {
                 insertNoteTag(connection, secondOwner, noteId, secondTagId)
             }
             connection.rollback()
@@ -449,7 +468,7 @@ class SchemaIntegrationTest {
                 TagValues(name = "n".repeat(33), normalizedName = "name-too-long", revision = 0, syncVersion = 1),
                 TagValues(name = "Valid", normalizedName = "n".repeat(33), revision = 0, syncVersion = 1),
             ).forEach { values ->
-                assertSqlState("22001") {
+                assertSqlViolation("22001", null) {
                     insertVersionedTag(connection, ownerId, values)
                 }
                 connection.rollback()
@@ -471,10 +490,9 @@ class SchemaIntegrationTest {
             }
             connection.commit()
 
-            val error = assertFailsWith<PSQLException> {
+            assertSqlViolation("23514", "note_tags_max_20") {
                 insertNoteTag(connection, ownerId, noteId, tagIds.last())
             }
-            assertEquals("23514", error.sqlState)
             connection.rollback()
 
             assertEquals(20, countRows(connection, "note_tags", "note_id", noteId))
@@ -496,44 +514,82 @@ class SchemaIntegrationTest {
             Triple(seededOwnerId, seededNoteId, tagIds.takeLast(2))
         }
 
-        val executor = Executors.newFixedThreadPool(2)
-        val ready = CountDownLatch(2)
-        val start = CountDownLatch(1)
-        val futures = racingTagIds.map { tagId ->
-            executor.submit<String?> {
-                connection().use { racingConnection ->
-                    racingConnection.createStatement().use { statement ->
-                        statement.execute("SET statement_timeout = '8s'")
-                    }
-                    ready.countDown()
-                    check(start.await(5, TimeUnit.SECONDS)) { "Timed out waiting to start tag race" }
-                    try {
-                        insertNoteTag(racingConnection, ownerId, noteId, tagId)
-                        racingConnection.commit()
-                        null
-                    } catch (error: PSQLException) {
-                        racingConnection.rollback()
-                        error.sqlState
-                    }
-                }
-            }
+        val outcomes = runBlockedNoteTagRace(noteId, "insert") { racingConnection, racer ->
+            insertNoteTag(racingConnection, ownerId, noteId, racingTagIds[racer])
         }
 
-        val outcomes = try {
-            assertTrue(ready.await(5, TimeUnit.SECONDS), "Racing transactions did not become ready")
-            start.countDown()
-            futures.map { it.get(12, TimeUnit.SECONDS) }
-        } finally {
-            start.countDown()
-            futures.forEach { it.cancel(true) }
-            executor.shutdownNow()
-            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS), "Tag race executor did not stop")
-        }
-
-        assertEquals(1, outcomes.count { it == null })
-        assertEquals(listOf("23514"), outcomes.filterNotNull())
+        assertSingleTagLimitWinner(outcomes)
         connection().use { verification ->
             assertEquals(20, countRows(verification, "note_tags", "note_id", noteId))
+        }
+    }
+
+    @Test
+    fun movingATagToAFullNoteFailsWithoutChangingEitherNote() {
+        connection().use { connection ->
+            val ownerId = insertUser(connection, "tag-move-full@example.com", "tag-move-full")
+            val targetNoteId = insertNote(connection, ownerId, title = "Target")
+            val sourceNoteId = insertNote(connection, ownerId, title = "Source")
+            val tagIds = (1..21).map { index ->
+                insertTag(connection, ownerId, "Move Tag $index", "move tag $index")
+            }
+            tagIds.take(20).forEach { tagId ->
+                insertNoteTag(connection, ownerId, targetNoteId, tagId)
+            }
+            insertNoteTag(connection, ownerId, sourceNoteId, tagIds.last())
+            connection.commit()
+
+            assertSqlViolation("23514", "note_tags_max_20") {
+                moveNoteTag(connection, ownerId, sourceNoteId, targetNoteId, tagIds.last())
+            }
+            connection.rollback()
+
+            assertEquals(20, countRows(connection, "note_tags", "note_id", targetNoteId))
+            assertEquals(1, countRows(connection, "note_tags", "note_id", sourceNoteId))
+        }
+    }
+
+    @Test
+    fun concurrentTagMovesToTwentiethSlotAllowExactlyOneWinner() {
+        val setup = connection().use { setup ->
+            val ownerId = insertUser(setup, "tag-move-race@example.com", "tag-move-race")
+            val targetNoteId = insertNote(setup, ownerId, title = "Target")
+            val sourceNoteIds = listOf(
+                insertNote(setup, ownerId, title = "Source 1"),
+                insertNote(setup, ownerId, title = "Source 2"),
+            )
+            val tagIds = (1..21).map { index ->
+                insertTag(setup, ownerId, "Moving Race Tag $index", "moving race tag $index")
+            }
+            tagIds.take(19).forEach { tagId ->
+                insertNoteTag(setup, ownerId, targetNoteId, tagId)
+            }
+            sourceNoteIds.indices.forEach { index ->
+                insertNoteTag(setup, ownerId, sourceNoteIds[index], tagIds[19 + index])
+            }
+            setup.commit()
+            TagMoveRaceSetup(ownerId, targetNoteId, sourceNoteIds, tagIds.takeLast(2))
+        }
+
+        val outcomes = runBlockedNoteTagRace(setup.targetNoteId, "update") { racingConnection, racer ->
+            moveNoteTag(
+                racingConnection,
+                setup.ownerId,
+                setup.sourceNoteIds[racer],
+                setup.targetNoteId,
+                setup.tagIds[racer],
+            )
+        }
+
+        assertSingleTagLimitWinner(outcomes)
+        connection().use { verification ->
+            assertEquals(20, countRows(verification, "note_tags", "note_id", setup.targetNoteId))
+            assertEquals(
+                1,
+                setup.sourceNoteIds.sumOf { noteId ->
+                    countRows(verification, "note_tags", "note_id", noteId)
+                },
+            )
         }
     }
 
@@ -799,11 +855,11 @@ class SchemaIntegrationTest {
             )
             connection.commit()
 
-            assertSqlState("23505") {
+            assertSqlViolation("23505", "oauth_transactions_state_hash_key") {
                 insertOauthTransaction(connection, ownerId, "a".repeat(64), "v".repeat(43))
             }
             connection.rollback()
-            assertSqlState("23505") {
+            assertSqlViolation("23505", "oauth_transactions_completion_code_hash_key") {
                 insertOauthTransactionWithLifecycle(
                     connection = connection,
                     linkUserId = ownerId,
@@ -816,12 +872,12 @@ class SchemaIntegrationTest {
             connection.rollback()
 
             listOf("e".repeat(63), "E".repeat(64), "g".repeat(64)).forEach { stateHash ->
-                assertSqlState("23514") {
+                assertSqlViolation("23514", "oauth_transactions_hash_format") {
                     insertOauthTransaction(connection, ownerId, stateHash, "v".repeat(43))
                 }
                 connection.rollback()
             }
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "oauth_transactions_nonce_not_blank") {
                 insertOauthTransactionWithLifecycle(
                     connection,
                     ownerId,
@@ -831,7 +887,7 @@ class SchemaIntegrationTest {
                 )
             }
             connection.rollback()
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "oauth_transactions_challenge_not_blank") {
                 insertOauthTransactionWithLifecycle(
                     connection = connection,
                     linkUserId = ownerId,
@@ -841,7 +897,7 @@ class SchemaIntegrationTest {
                 )
             }
             connection.rollback()
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "oauth_transactions_return_uri_not_blank") {
                 insertOauthTransactionWithLifecycle(
                     connection = connection,
                     linkUserId = ownerId,
@@ -852,7 +908,7 @@ class SchemaIntegrationTest {
             }
             connection.rollback()
             listOf("", "short", "!".repeat(43)).forEachIndexed { index, verifier ->
-                assertSqlState("23514") {
+                assertSqlViolation("23514", "oauth_transactions_verifier_format") {
                     insertOauthTransaction(
                         connection,
                         ownerId,
@@ -862,13 +918,13 @@ class SchemaIntegrationTest {
                 }
                 connection.rollback()
             }
-            assertSqlState("23503") {
+            assertSqlViolation("23503", "oauth_transactions_link_user_id_fkey") {
                 insertOauthTransaction(connection, UUID.randomUUID(), "8".repeat(64), "v".repeat(43))
             }
             connection.rollback()
 
             listOf("f".repeat(63), "F".repeat(64), "g".repeat(64)).forEach { hash ->
-                assertSqlState("23514") {
+                assertSqlViolation("23514", "oauth_transactions_hash_format") {
                     insertOauthTransactionWithLifecycle(
                         connection,
                         ownerId,
@@ -880,7 +936,7 @@ class SchemaIntegrationTest {
                 }
                 connection.rollback()
             }
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "oauth_transactions_completion_state") {
                 insertOauthTransactionWithLifecycle(
                     connection,
                     ownerId,
@@ -891,7 +947,7 @@ class SchemaIntegrationTest {
                 )
             }
             connection.rollback()
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "oauth_transactions_completion_state") {
                 insertOauthTransactionWithLifecycle(
                     connection,
                     ownerId,
@@ -902,7 +958,7 @@ class SchemaIntegrationTest {
                 )
             }
             connection.rollback()
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "oauth_transactions_expiry") {
                 insertOauthTransactionWithLifecycle(
                     connection,
                     ownerId,
@@ -912,7 +968,7 @@ class SchemaIntegrationTest {
                 )
             }
             connection.rollback()
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "oauth_transactions_completion_time") {
                 insertOauthTransactionWithLifecycle(
                     connection,
                     ownerId,
@@ -946,7 +1002,7 @@ class SchemaIntegrationTest {
                 "published_count",
             )
             counterColumns.forEach { column ->
-                assertFailsWith<PSQLException> {
+                assertSqlViolation("23514", "note_activity_daily_counts_non_negative") {
                     connection.prepareStatement(
                         "UPDATE note_activity_daily SET $column = -1 WHERE owner_id = ?",
                     ).use { statement ->
@@ -962,19 +1018,23 @@ class SchemaIntegrationTest {
     @Test
     fun publicIndexesOnlyContainVisibleNonDeletedNotes() {
         connection().use { connection ->
-            val definitions = connection.createStatement().use { statement ->
+            val predicates = connection.createStatement().use { statement ->
                 statement.executeQuery(
                     """
-                    SELECT indexname, indexdef
-                    FROM pg_indexes
-                    WHERE schemaname = 'public'
-                      AND tablename = 'notes'
-                      AND indexname LIKE 'notes_public_%'
+                    SELECT index_class.relname AS index_name,
+                           pg_get_expr(index_metadata.indpred, index_metadata.indrelid) AS predicate
+                    FROM pg_index AS index_metadata
+                    JOIN pg_class AS index_class ON index_class.oid = index_metadata.indexrelid
+                    JOIN pg_class AS table_class ON table_class.oid = index_metadata.indrelid
+                    JOIN pg_namespace AS namespace ON namespace.oid = table_class.relnamespace
+                    WHERE namespace.nspname = 'public'
+                      AND table_class.relname = 'notes'
+                      AND index_class.relname LIKE 'notes_public_%'
                     """.trimIndent(),
                 ).use { result ->
                     buildMap {
                         while (result.next()) {
-                            put(result.getString("indexname"), result.getString("indexdef").lowercase())
+                            put(result.getString("index_name"), result.getString("predicate"))
                         }
                     }
                 }
@@ -982,13 +1042,12 @@ class SchemaIntegrationTest {
 
             assertEquals(
                 setOf("notes_public_feed_idx", "notes_public_author_idx"),
-                definitions.keys,
+                predicates.keys,
             )
-            definitions.values.forEach { definition ->
-                assertTrue(definition.contains("visibility"))
-                assertTrue(definition.contains("'public'"))
-                assertTrue(definition.contains("deleted_at is null"))
-                assertFalse(definition.contains("'private'"))
+            predicates.values.forEach { predicate ->
+                val normalized = normalizePublicPredicate(predicate)
+                assertFalse(Regex("\\bor\\b").containsMatchIn(normalized))
+                assertEquals("visibility = 'public' and deleted_at is null", normalized)
             }
         }
     }
@@ -1004,7 +1063,7 @@ class SchemaIntegrationTest {
             insertProcessedOperation(connection, secondOwner, operationId)
             connection.commit()
 
-            assertFailsWith<PSQLException> {
+            assertSqlViolation("23505", "processed_operations_pkey") {
                 insertProcessedOperation(connection, firstOwner, operationId)
             }
         }
@@ -1163,6 +1222,169 @@ class SchemaIntegrationTest {
         }
     }
 
+    private fun moveNoteTag(
+        connection: Connection,
+        ownerId: UUID,
+        sourceNoteId: UUID,
+        targetNoteId: UUID,
+        tagId: UUID,
+    ) {
+        connection.prepareStatement(
+            """
+            UPDATE note_tags
+            SET note_id = ?
+            WHERE owner_id = ? AND note_id = ? AND tag_id = ?
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setObject(1, targetNoteId)
+            statement.setObject(2, ownerId)
+            statement.setObject(3, sourceNoteId)
+            statement.setObject(4, tagId)
+            assertEquals(1, statement.executeUpdate())
+        }
+    }
+
+    private data class TagMoveRaceSetup(
+        val ownerId: UUID,
+        val targetNoteId: UUID,
+        val sourceNoteIds: List<UUID>,
+        val tagIds: List<UUID>,
+    )
+
+    private data class TagLimitRaceOutcome(
+        val sqlState: String?,
+        val constraint: String?,
+    )
+
+    private fun runBlockedNoteTagRace(
+        targetNoteId: UUID,
+        scenario: String,
+        operation: (Connection, Int) -> Unit,
+    ): List<TagLimitRaceOutcome> {
+        val executor = Executors.newFixedThreadPool(2)
+        val ready = CountDownLatch(2)
+        val start = CountDownLatch(1)
+        val raceId = UUID.randomUUID().toString().take(8)
+        val applicationNames = (1..2).map { racer ->
+            "figure-note-$scenario-$raceId-$racer"
+        }
+        val futures = mutableListOf<java.util.concurrent.Future<TagLimitRaceOutcome>>()
+
+        return connection().use { coordinator ->
+            try {
+                coordinator.prepareStatement(
+                    "SELECT id FROM notes WHERE id = ? FOR UPDATE",
+                ).use { statement ->
+                    statement.setObject(1, targetNoteId)
+                    statement.executeQuery().use { result ->
+                        assertTrue(result.next(), "Target note must exist before the race")
+                    }
+                }
+
+                applicationNames.forEachIndexed { racer, applicationName ->
+                    futures += executor.submit<TagLimitRaceOutcome> {
+                        connection().use { racingConnection ->
+                            racingConnection.prepareStatement(
+                                "SELECT set_config('application_name', ?, false)",
+                            ).use { statement ->
+                                statement.setString(1, applicationName)
+                                statement.executeQuery().use { result ->
+                                    check(result.next())
+                                }
+                            }
+                            racingConnection.createStatement().use { statement ->
+                                statement.execute("SET lock_timeout = '8s'")
+                                statement.execute("SET statement_timeout = '10s'")
+                            }
+                            ready.countDown()
+                            check(start.await(5, TimeUnit.SECONDS)) {
+                                "Timed out waiting to start $scenario note-tag race"
+                            }
+
+                            try {
+                                operation(racingConnection, racer)
+                                racingConnection.commit()
+                                TagLimitRaceOutcome(null, null)
+                            } catch (error: PSQLException) {
+                                racingConnection.rollback()
+                                TagLimitRaceOutcome(
+                                    error.sqlState,
+                                    error.serverErrorMessage?.constraint,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                assertTrue(
+                    ready.await(5, TimeUnit.SECONDS),
+                    "$scenario note-tag racers did not become ready",
+                )
+                start.countDown()
+                assertRacersAreBlockedOnPostgres(applicationNames)
+                coordinator.commit()
+                futures.map { future -> future.get(12, TimeUnit.SECONDS) }
+            } finally {
+                start.countDown()
+                runCatching { coordinator.rollback() }
+                futures.forEach { future -> future.cancel(true) }
+                executor.shutdownNow()
+                assertTrue(
+                    executor.awaitTermination(5, TimeUnit.SECONDS),
+                    "$scenario note-tag race executor did not stop",
+                )
+            }
+        }
+    }
+
+    private fun assertRacersAreBlockedOnPostgres(applicationNames: List<String>) {
+        val expected = applicationNames.toSet()
+        var observed = emptySet<String>()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+
+        connection().use { observer ->
+            while (System.nanoTime() < deadline && observed != expected) {
+                observed = observer.prepareStatement(
+                    """
+                    SELECT DISTINCT activity.application_name
+                    FROM pg_stat_activity AS activity
+                    JOIN pg_locks AS waiting_lock
+                      ON waiting_lock.pid = activity.pid AND NOT waiting_lock.granted
+                    WHERE activity.application_name IN (?, ?)
+                      AND activity.state = 'active'
+                      AND activity.wait_event_type = 'Lock'
+                      AND cardinality(pg_blocking_pids(activity.pid)) > 0
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setString(1, applicationNames[0])
+                    statement.setString(2, applicationNames[1])
+                    statement.executeQuery().use { result ->
+                        buildSet {
+                            while (result.next()) add(result.getString("application_name"))
+                        }
+                    }
+                }
+
+                if (observed != expected) Thread.sleep(25)
+            }
+        }
+
+        assertEquals(
+            expected,
+            observed,
+            "Both racers must reach PostgreSQL and wait on locks before coordinator release",
+        )
+    }
+
+    private fun assertSingleTagLimitWinner(outcomes: List<TagLimitRaceOutcome>) {
+        assertEquals(2, outcomes.size)
+        assertEquals(1, outcomes.count { it == TagLimitRaceOutcome(null, null) })
+        assertEquals(
+            1,
+            outcomes.count { it == TagLimitRaceOutcome("23514", "note_tags_max_20") },
+        )
+    }
+
     private fun insertRefreshSession(
         connection: Connection,
         ownerId: UUID,
@@ -1278,19 +1500,21 @@ class SchemaIntegrationTest {
         }
     }
 
-    private fun assertSqlState(expected: String, block: () -> Unit): PSQLException =
-        assertFailsWith<PSQLException>(block = block).also { error ->
-            assertEquals(expected, error.sqlState)
-        }
-
     private fun assertSqlViolation(
         expectedState: String,
-        expectedConstraint: String,
+        expectedConstraint: String?,
         block: () -> Unit,
     ): PSQLException = assertFailsWith<PSQLException>(block = block).also { error ->
         assertEquals(expectedState, error.sqlState)
         assertEquals(expectedConstraint, error.serverErrorMessage?.constraint)
     }
+
+    private fun normalizePublicPredicate(predicate: String): String = predicate
+        .lowercase()
+        .replace(Regex("::(?:text|character varying)"), "")
+        .replace(Regex("[()]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
 
     private fun refreshHash(seed: Int): String = seed.toString(16).padStart(64, '0')
 
