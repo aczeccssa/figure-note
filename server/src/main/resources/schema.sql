@@ -8,6 +8,10 @@ CREATE TABLE users (
     avatar_url VARCHAR(2048),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT users_email_canonical CHECK (
+        char_length(email) BETWEEN 3 AND 320
+        AND email = lower(btrim(email))
+    ),
     CONSTRAINT users_handle_format CHECK (
         char_length(handle) BETWEEN 3 AND 30
         AND handle = lower(handle)
@@ -21,15 +25,16 @@ CREATE TABLE users (
     )
 );
 
-CREATE UNIQUE INDEX users_email_unique ON users (lower(email));
+CREATE UNIQUE INDEX users_email_unique ON users (email);
 CREATE UNIQUE INDEX users_handle_unique ON users (lower(handle));
 
 CREATE TABLE password_credentials (
     user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
     password_hash TEXT NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT password_credentials_hash_not_blank CHECK (
-        char_length(password_hash) > 0
+    CONSTRAINT password_credentials_argon2id_format CHECK (
+        password_hash ~
+            '^[$]argon2id[$]v=19[$]m=[0-9]+,t=[0-9]+,p=[0-9]+[$][A-Za-z0-9+/]+={0,2}[$][A-Za-z0-9+/]+={0,2}$'
     )
 );
 
@@ -97,6 +102,78 @@ CREATE TABLE refresh_sessions (
 
 CREATE INDEX refresh_sessions_user_id_idx ON refresh_sessions (user_id);
 CREATE INDEX refresh_sessions_family_id_idx ON refresh_sessions (family_id);
+CREATE UNIQUE INDEX refresh_sessions_replacement_predecessor_unique
+    ON refresh_sessions (replacement_token_hash)
+    WHERE replacement_token_hash IS NOT NULL;
+
+CREATE FUNCTION enforce_refresh_session_chain()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF EXISTS (
+        WITH RECURSIVE walk (
+            token_hash,
+            replacement_token_hash,
+            path,
+            has_cycle
+        ) AS (
+            SELECT
+                session.token_hash,
+                session.replacement_token_hash,
+                ARRAY[session.token_hash::text],
+                false
+            FROM refresh_sessions AS session
+            WHERE session.user_id = NEW.user_id
+              AND session.family_id = NEW.family_id
+
+            UNION ALL
+
+            SELECT
+                replacement.token_hash,
+                replacement.replacement_token_hash,
+                array_append(walk.path, replacement.token_hash::text),
+                replacement.token_hash::text = ANY (walk.path)
+            FROM walk
+            JOIN refresh_sessions AS replacement
+              ON replacement.user_id = NEW.user_id
+             AND replacement.family_id = NEW.family_id
+             AND replacement.token_hash = walk.replacement_token_hash
+            WHERE NOT walk.has_cycle
+        )
+        SELECT 1 FROM walk WHERE has_cycle
+    ) THEN
+        RAISE EXCEPTION 'Refresh session replacement chain cannot contain a cycle'
+            USING ERRCODE = '23514',
+                  CONSTRAINT = 'refresh_sessions_replacement_cycle';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM refresh_sessions AS predecessor
+        JOIN refresh_sessions AS replacement
+          ON replacement.user_id = predecessor.user_id
+         AND replacement.family_id = predecessor.family_id
+         AND replacement.token_hash = predecessor.replacement_token_hash
+        WHERE predecessor.user_id = NEW.user_id
+          AND predecessor.family_id = NEW.family_id
+          AND predecessor.replacement_token_hash IS NOT NULL
+          AND replacement.created_at <= predecessor.created_at
+    ) THEN
+        RAISE EXCEPTION 'Replacement refresh session must be strictly newer than its predecessor'
+            USING ERRCODE = '23514',
+                  CONSTRAINT = 'refresh_sessions_replacement_newer';
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER refresh_sessions_chain_constraint
+AFTER INSERT OR UPDATE ON refresh_sessions
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION enforce_refresh_session_chain();
 
 CREATE TABLE oauth_transactions (
     id UUID PRIMARY KEY,
@@ -189,12 +266,12 @@ CREATE TABLE tags (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at TIMESTAMPTZ,
     CONSTRAINT tags_owner_identity UNIQUE (id, owner_id),
-    CONSTRAINT tags_name_length CHECK (char_length(name) BETWEEN 1 AND 32),
-    CONSTRAINT tags_normalized_name_length CHECK (
-        char_length(normalized_name) BETWEEN 1 AND 32
+    CONSTRAINT tags_name_canonical CHECK (
+        char_length(name) BETWEEN 1 AND 32
+        AND name = btrim(name)
     ),
-    CONSTRAINT tags_normalized_name_format CHECK (
-        normalized_name = lower(trim(normalized_name))
+    CONSTRAINT tags_normalized_name_matches_name CHECK (
+        normalized_name = lower(btrim(name))
     ),
     CONSTRAINT tags_revision_non_negative CHECK (revision >= 0),
     CONSTRAINT tags_sync_version_positive CHECK (sync_version > 0)

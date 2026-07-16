@@ -111,6 +111,72 @@ class SchemaIntegrationTest {
     }
 
     @Test
+    fun emailsAreStoredCanonicallyAndUniquely() {
+        connection().use { connection ->
+            insertUser(connection, "canonical@example.com", "canonical-email")
+
+            listOf(
+                "UPPERCASE@example.net",
+                "padded@example.net ",
+                " padded@example.net",
+                "",
+                "   ",
+            ).forEachIndexed { index, invalidEmail ->
+                assertSqlViolation("23514", "users_email_canonical") {
+                    insertUser(connection, invalidEmail, "invalid-email-$index")
+                }
+                connection.rollback()
+            }
+
+            assertSqlViolation("23505", "users_email_unique") {
+                insertUser(connection, "canonical@example.com", "duplicate-email")
+            }
+            connection.rollback()
+        }
+    }
+
+    @Test
+    fun passwordCredentialsAcceptOnlyArgon2idVersion19Encodings() {
+        connection().use { connection ->
+            val unpaddedOwner = insertUser(connection, "argon-unpadded@example.com", "argon-unpadded")
+            insertPasswordCredential(
+                connection,
+                unpaddedOwner,
+                "\$argon2id\$v=19\$m=65536,t=3,p=1\$c2FsdC1ieXRlcw\$YWJjZGVmZ2hpamtsbW5vcA",
+            )
+            connection.commit()
+
+            val paddedOwner = insertUser(connection, "argon-padded@example.com", "argon-padded")
+            insertPasswordCredential(
+                connection,
+                paddedOwner,
+                "\$argon2id\$v=19\$m=65536,t=3,p=1\$c2FsdA==\$aGFzaA==",
+            )
+            connection.commit()
+
+            val invalidHashes = listOf(
+                "",
+                "plaintext-password",
+                "\$2b\$12\$abcdefghijklmnopqrstuv012345678901234567890123456789",
+                "\$argon2id\$v=16\$m=65536,t=3,p=1\$c2FsdA\$aGFzaA",
+                "\$argon2id\$v=19\$m=not-a-number,t=3,p=1\$c2FsdA\$aGFzaA",
+                "\$argon2id\$v=19\$m=65536,t=3,p=1\$c2FsdA",
+            )
+            invalidHashes.forEachIndexed { index, invalidHash ->
+                val ownerId = insertUser(
+                    connection,
+                    "invalid-argon-$index@example.com",
+                    "invalid-argon-$index",
+                )
+                assertSqlViolation("23514", "password_credentials_argon2id_format") {
+                    insertPasswordCredential(connection, ownerId, invalidHash)
+                }
+                connection.rollback()
+            }
+        }
+    }
+
+    @Test
     fun notesArePrivateByDefaultAndEntitySyncVersionsAreMonotonic() {
         connection().use { connection ->
             val ownerId = insertUser(connection, "versions@example.com", "version-writer")
@@ -298,7 +364,7 @@ class SchemaIntegrationTest {
             }
             connection.commit()
 
-            insertTag(connection, ownerId, "Kotlin replacement", "kotlin")
+            insertTag(connection, ownerId, "Kotlin", "kotlin")
 
             connection.prepareStatement(
                 "SELECT count(*) FROM tags WHERE owner_id = ? AND normalized_name = 'kotlin'",
@@ -313,6 +379,46 @@ class SchemaIntegrationTest {
     }
 
     @Test
+    fun tagNormalizedNameIsDerivedFromTheTrimmedCasePreservingName() {
+        connection().use { connection ->
+            val ownerId = insertUser(connection, "tag-canonical@example.com", "tag-canonical")
+            insertTag(connection, ownerId, "Kotlin", "kotlin")
+            insertTag(connection, ownerId, "X", "x")
+            insertTag(connection, ownerId, "N".repeat(32), "n".repeat(32))
+
+            listOf("", "   ", " Kotlin ").forEachIndexed { index, invalidName ->
+                assertSqlViolation("23514", "tags_name_canonical") {
+                    insertVersionedTag(
+                        connection,
+                        ownerId,
+                        TagValues(
+                            name = invalidName,
+                            normalizedName = invalidName.trim().lowercase(),
+                            revision = 0,
+                            syncVersion = 1,
+                        ),
+                    )
+                }
+                connection.rollback()
+            }
+
+            assertSqlViolation("23514", "tags_normalized_name_matches_name") {
+                insertVersionedTag(
+                    connection,
+                    ownerId,
+                    TagValues(
+                        name = "Compose",
+                        normalizedName = "kotlin",
+                        revision = 0,
+                        syncVersion = 1,
+                    ),
+                )
+            }
+            connection.rollback()
+        }
+    }
+
+    @Test
     fun tagNameNormalizationRevisionAndSyncBoundariesAreEnforced() {
         connection().use { connection ->
             val ownerId = insertUser(connection, "tag-limits@example.com", "tag-limits")
@@ -320,14 +426,20 @@ class SchemaIntegrationTest {
             insertTag(connection, ownerId, "n".repeat(32), "n".repeat(32))
 
             listOf(
-                TagValues(name = "", normalizedName = "empty", revision = 0, syncVersion = 1),
-                TagValues(name = "Valid", normalizedName = "", revision = 0, syncVersion = 1),
-                TagValues(name = "Valid", normalizedName = "Not-Normalized", revision = 0, syncVersion = 1),
-                TagValues(name = "Valid", normalizedName = " padded ", revision = 0, syncVersion = 1),
-                TagValues(name = "Valid", normalizedName = "valid", revision = -1, syncVersion = 1),
-                TagValues(name = "Valid", normalizedName = "valid", revision = 0, syncVersion = 0),
-            ).forEach { values ->
-                assertSqlState("23514") {
+                TagValues(name = "", normalizedName = "", revision = 0, syncVersion = 1) to
+                    "tags_name_canonical",
+                TagValues(name = "Valid", normalizedName = "", revision = 0, syncVersion = 1) to
+                    "tags_normalized_name_matches_name",
+                TagValues(name = "Valid", normalizedName = "Not-Normalized", revision = 0, syncVersion = 1) to
+                    "tags_normalized_name_matches_name",
+                TagValues(name = "Valid", normalizedName = " padded ", revision = 0, syncVersion = 1) to
+                    "tags_normalized_name_matches_name",
+                TagValues(name = "Valid", normalizedName = "valid", revision = -1, syncVersion = 1) to
+                    "tags_revision_non_negative",
+                TagValues(name = "Valid", normalizedName = "valid", revision = 0, syncVersion = 0) to
+                    "tags_sync_version_positive",
+            ).forEach { (values, constraint) ->
+                assertSqlViolation("23514", constraint) {
                     insertVersionedTag(connection, ownerId, values)
                 }
                 connection.rollback()
@@ -432,7 +544,13 @@ class SchemaIntegrationTest {
             val familyId = UUID.randomUUID()
             val replacementHash = "b".repeat(64)
 
-            insertRefreshSession(connection, ownerId, familyId, replacementHash)
+            insertRefreshSession(
+                connection,
+                ownerId,
+                familyId,
+                replacementHash,
+                createdAt = "2026-07-16T10:01:00Z",
+            )
             insertRefreshSession(
                 connection = connection,
                 ownerId = ownerId,
@@ -440,10 +558,11 @@ class SchemaIntegrationTest {
                 tokenHash = "a".repeat(64),
                 replacementTokenHash = replacementHash,
                 revoked = true,
+                createdAt = "2026-07-16T10:00:00Z",
             )
             connection.commit()
 
-            assertSqlState("23505") {
+            assertSqlViolation("23505", "refresh_sessions_token_hash_key") {
                 insertRefreshSession(
                     connection = connection,
                     ownerId = ownerId,
@@ -453,7 +572,7 @@ class SchemaIntegrationTest {
             }
             connection.rollback()
 
-            assertSqlState("23503") {
+            assertSqlViolation("23503", "refresh_sessions_replacement_family_fk") {
                 insertRefreshSession(
                     connection = connection,
                     ownerId = ownerId,
@@ -466,7 +585,7 @@ class SchemaIntegrationTest {
             }
             connection.rollback()
 
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "refresh_sessions_replacement_differs") {
                 insertRefreshSession(
                     connection = connection,
                     ownerId = ownerId,
@@ -478,7 +597,7 @@ class SchemaIntegrationTest {
             }
             connection.rollback()
 
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "refresh_sessions_expiry") {
                 insertRefreshSession(
                     connection = connection,
                     ownerId = ownerId,
@@ -490,7 +609,7 @@ class SchemaIntegrationTest {
             connection.rollback()
 
             listOf("c".repeat(63), "C".repeat(64), "g".repeat(64)).forEach { hash ->
-                assertSqlState("23514") {
+                assertSqlViolation("23514", "refresh_sessions_hash_format") {
                     insertRefreshSession(
                         connection,
                         ownerId,
@@ -501,7 +620,7 @@ class SchemaIntegrationTest {
                 connection.rollback()
             }
 
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "refresh_sessions_replacement_is_revoked") {
                 insertRefreshSession(
                     connection,
                     ownerId,
@@ -512,7 +631,7 @@ class SchemaIntegrationTest {
                 )
             }
             connection.rollback()
-            assertSqlState("23514") {
+            assertSqlViolation("23514", "refresh_sessions_hash_format") {
                 insertRefreshSession(
                     connection,
                     ownerId,
@@ -523,7 +642,7 @@ class SchemaIntegrationTest {
                 )
             }
             connection.rollback()
-            assertSqlState("23503") {
+            assertSqlViolation("23503", "refresh_sessions_replacement_family_fk") {
                 insertRefreshSession(
                     connection,
                     ownerId,
@@ -536,8 +655,11 @@ class SchemaIntegrationTest {
             }
             connection.rollback()
 
-            listOf("last_used_at", "revoked_at").forEachIndexed { index, timestampColumn ->
-                assertSqlState("23514") {
+            listOf(
+                "last_used_at" to "refresh_sessions_usage_time",
+                "revoked_at" to "refresh_sessions_revocation_time",
+            ).forEachIndexed { index, (timestampColumn, constraint) ->
+                assertSqlViolation("23514", constraint) {
                     insertRefreshSessionWithPastTimestamp(
                         connection,
                         ownerId,
@@ -548,6 +670,115 @@ class SchemaIntegrationTest {
                 }
                 connection.rollback()
             }
+        }
+    }
+
+    @Test
+    fun refreshRotationFormsASingleStrictlyForwardAcyclicChain() {
+        connection().use { connection ->
+            val ownerId = insertUser(connection, "refresh-chain@example.com", "refresh-chain")
+
+            val validFamily = UUID.randomUUID()
+            val validPredecessor = refreshHash(101)
+            val validReplacement = refreshHash(102)
+            insertRefreshSession(
+                connection,
+                ownerId,
+                validFamily,
+                validReplacement,
+                createdAt = "2026-07-16T10:01:00Z",
+            )
+            insertRefreshSession(
+                connection,
+                ownerId,
+                validFamily,
+                validPredecessor,
+                replacementTokenHash = validReplacement,
+                revoked = true,
+                createdAt = "2026-07-16T10:00:00Z",
+            )
+            connection.commit()
+
+            val fanInFamily = UUID.randomUUID()
+            val fanInReplacement = refreshHash(103)
+            insertRefreshSession(
+                connection,
+                ownerId,
+                fanInFamily,
+                fanInReplacement,
+                createdAt = "2026-07-16T11:02:00Z",
+            )
+            insertRefreshSession(
+                connection,
+                ownerId,
+                fanInFamily,
+                refreshHash(104),
+                replacementTokenHash = fanInReplacement,
+                revoked = true,
+                createdAt = "2026-07-16T11:00:00Z",
+            )
+            connection.commit()
+            assertSqlViolation("23505", "refresh_sessions_replacement_predecessor_unique") {
+                insertRefreshSession(
+                    connection,
+                    ownerId,
+                    fanInFamily,
+                    refreshHash(105),
+                    replacementTokenHash = fanInReplacement,
+                    revoked = true,
+                    createdAt = "2026-07-16T11:01:00Z",
+                )
+            }
+            connection.rollback()
+
+            val reverseFamily = UUID.randomUUID()
+            val olderReplacement = refreshHash(106)
+            insertRefreshSession(
+                connection,
+                ownerId,
+                reverseFamily,
+                olderReplacement,
+                createdAt = "2026-07-16T12:00:00Z",
+            )
+            insertRefreshSession(
+                connection,
+                ownerId,
+                reverseFamily,
+                refreshHash(107),
+                replacementTokenHash = olderReplacement,
+                revoked = true,
+                createdAt = "2026-07-16T12:01:00Z",
+            )
+            assertSqlViolation("23514", "refresh_sessions_replacement_newer") {
+                connection.commit()
+            }
+            connection.rollback()
+
+            val cycleFamily = UUID.randomUUID()
+            val cycleA = refreshHash(108)
+            val cycleB = refreshHash(109)
+            insertRefreshSession(
+                connection,
+                ownerId,
+                cycleFamily,
+                cycleA,
+                replacementTokenHash = cycleB,
+                revoked = true,
+                createdAt = "2026-07-16T13:00:00Z",
+            )
+            insertRefreshSession(
+                connection,
+                ownerId,
+                cycleFamily,
+                cycleB,
+                replacementTokenHash = cycleA,
+                revoked = true,
+                createdAt = "2026-07-16T13:01:00Z",
+            )
+            assertSqlViolation("23514", "refresh_sessions_replacement_cycle") {
+                connection.commit()
+            }
+            connection.rollback()
         }
     }
 
@@ -815,6 +1046,16 @@ class SchemaIntegrationTest {
         return id
     }
 
+    private fun insertPasswordCredential(connection: Connection, ownerId: UUID, passwordHash: String) {
+        connection.prepareStatement(
+            "INSERT INTO password_credentials (user_id, password_hash) VALUES (?, ?)",
+        ).use { statement ->
+            statement.setObject(1, ownerId)
+            statement.setString(2, passwordHash)
+            statement.executeUpdate()
+        }
+    }
+
     private fun insertVersionedNote(
         connection: Connection,
         ownerId: UUID,
@@ -930,15 +1171,18 @@ class SchemaIntegrationTest {
         replacementTokenHash: String? = null,
         revoked: Boolean = false,
         expiresInFuture: Boolean = true,
+        createdAt: String = "2026-07-16T10:00:00Z",
     ) {
         connection.prepareStatement(
             """
             INSERT INTO refresh_sessions (
-                id, user_id, family_id, token_hash, replacement_token_hash, expires_at, revoked_at
+                id, user_id, family_id, token_hash, replacement_token_hash,
+                created_at, expires_at, revoked_at
             ) VALUES (
                 ?, ?, ?, ?, ?,
-                now() + CASE WHEN ? THEN interval '1 day' ELSE interval '-1 day' END,
-                CASE WHEN ? THEN now() ELSE NULL END
+                CAST(? AS TIMESTAMPTZ),
+                CAST(? AS TIMESTAMPTZ) + CASE WHEN ? THEN interval '1 day' ELSE interval '-1 day' END,
+                CASE WHEN ? THEN CAST(? AS TIMESTAMPTZ) ELSE NULL END
             )
             """.trimIndent(),
         ).use { statement ->
@@ -947,8 +1191,11 @@ class SchemaIntegrationTest {
             statement.setObject(3, familyId)
             statement.setString(4, tokenHash)
             statement.setString(5, replacementTokenHash)
-            statement.setBoolean(6, expiresInFuture)
-            statement.setBoolean(7, revoked)
+            statement.setString(6, createdAt)
+            statement.setString(7, createdAt)
+            statement.setBoolean(8, expiresInFuture)
+            statement.setBoolean(9, revoked)
+            statement.setString(10, createdAt)
             statement.executeUpdate()
         }
     }
@@ -1035,6 +1282,17 @@ class SchemaIntegrationTest {
         assertFailsWith<PSQLException>(block = block).also { error ->
             assertEquals(expected, error.sqlState)
         }
+
+    private fun assertSqlViolation(
+        expectedState: String,
+        expectedConstraint: String,
+        block: () -> Unit,
+    ): PSQLException = assertFailsWith<PSQLException>(block = block).also { error ->
+        assertEquals(expectedState, error.sqlState)
+        assertEquals(expectedConstraint, error.serverErrorMessage?.constraint)
+    }
+
+    private fun refreshHash(seed: Int): String = seed.toString(16).padStart(64, '0')
 
     private fun insertProcessedOperation(connection: Connection, ownerId: UUID, operationId: UUID) {
         connection.prepareStatement(
